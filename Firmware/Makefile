@@ -50,6 +50,13 @@ SAFETY_HOST_SRC := $(SAFETY_SRC) Platform/Host/Src/safety_port_sim.c
 # asserting PE2 can then check that the relay really dropped.
 IO_HOST_SRC := $(IO_SRC) Platform/Host/Src/io_port_sim.c
 
+# Every header the host tests can see. Listed as prerequisites so that editing
+# cnc_motion_config.h (tick, ceiling, ring size ...) rebuilds the test
+# binaries instead of silently re-running a stale one. The recipes compile
+# $(filter-out %.h,$^), so the headers are dependencies only.
+HOST_HDRS := $(wildcard Core/Inc/*.h Motion/Inc/*.h Net/Inc/*.h Safety/Inc/*.h \
+                        IO/Inc/*.h Platform/Host/Src/*.h Tests/*.h)
+
 .PHONY: all test test-motion test-net test-proto test-safety test-io bench arm clean
 
 all: test bench arm
@@ -57,30 +64,30 @@ all: test bench arm
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(BUILD)/test_stepgen: $(HOST_SRC) Tests/test_stepgen.c | $(BUILD)
-	$(HOST_CC) $(HOST_FLAGS) $^ -o $@
+$(BUILD)/test_stepgen: $(HOST_SRC) Tests/test_stepgen.c $(HOST_HDRS) | $(BUILD)
+	$(HOST_CC) $(HOST_FLAGS) $(filter-out %.h,$^) -o $@
 
 # net_link.c alone - the link observer has no motion dependency, and
 # keeping this target narrow means a break there cannot hide behind the
 # motion engine failing to link.
-$(BUILD)/test_net_link: Net/Src/net_link.c Tests/test_net_link.c | $(BUILD)
-	$(HOST_CC) -std=c11 -O2 -g $(WARN) $(NET_INC) -ITests $^ -o $@
+$(BUILD)/test_net_link: Net/Src/net_link.c Tests/test_net_link.c $(HOST_HDRS) | $(BUILD)
+	$(HOST_CC) -std=c11 -O2 -g $(WARN) $(NET_INC) -ITests $(filter-out %.h,$^) -o $@
 
 # The protocol suite drives the session against the REAL motion engine on
 # its simulation port, so backpressure and abort are exercised against the
 # real queue rather than a mock. It links the safety core too, since the
 # status packet now carries the input word.
 $(BUILD)/test_protocol: $(NET_SRC) $(HOST_SRC) $(SAFETY_HOST_SRC) \
-                        $(IO_HOST_SRC) Tests/test_protocol.c | $(BUILD)
-	$(HOST_CC) $(HOST_FLAGS) $(NET_INC) $(SAFETY_INC) $(IO_INC) $^ -o $@
+                        $(IO_HOST_SRC) Tests/test_protocol.c $(HOST_HDRS) | $(BUILD)
+	$(HOST_CC) $(HOST_FLAGS) $(NET_INC) $(SAFETY_INC) $(IO_INC) $(filter-out %.h,$^) -o $@
 
 $(BUILD)/test_safety: $(SAFETY_HOST_SRC) $(HOST_SRC) $(IO_HOST_SRC) \
-                      Tests/test_safety.c | $(BUILD)
-	$(HOST_CC) $(HOST_FLAGS) $(SAFETY_INC) $(IO_INC) $^ -o $@
+                      Tests/test_safety.c $(HOST_HDRS) | $(BUILD)
+	$(HOST_CC) $(HOST_FLAGS) $(SAFETY_INC) $(IO_INC) $(filter-out %.h,$^) -o $@
 
 $(BUILD)/test_io: $(IO_HOST_SRC) $(SAFETY_HOST_SRC) $(HOST_SRC) \
-                  Tests/test_io.c | $(BUILD)
-	$(HOST_CC) $(HOST_FLAGS) $(SAFETY_INC) $(IO_INC) $^ -o $@
+                  Tests/test_io.c $(HOST_HDRS) | $(BUILD)
+	$(HOST_CC) $(HOST_FLAGS) $(SAFETY_INC) $(IO_INC) $(filter-out %.h,$^) -o $@
 
 test: test-motion test-safety test-io test-net test-proto
 
@@ -98,6 +105,9 @@ test-net: $(BUILD)/test_net_link
 
 test-proto: $(BUILD)/test_protocol
 	@./$(BUILD)/test_protocol
+
+$(BUILD)/bench_fill: $(HOST_SRC) Tests/bench_fill.c $(HOST_HDRS) | $(BUILD)
+	$(HOST_CC) $(HOST_FLAGS) $(filter-out %.h,$^) -o $@
 
 bench: $(BUILD)/bench_fill
 	@./$(BUILD)/bench_fill
