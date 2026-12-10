@@ -26,8 +26,9 @@
  * ceiling at 2 MHz. This firmware variant (STM32F407xx branch, STM32F407VET6
  * target) is specified at 1 MHz per axis - an owner decision recorded in
  * ADR-017. The reason is the STEP-DMA refill budget: HV-04 measured a Debug
- * refill of 17,555 cycles against a 21,504-cycle (50% of deadline) criterion
- * at the 4 MHz tick, so the tick is halved. The tick is derived from this
+ * refill of 17,555 cycles (81.6% of the 21,504-cycle half-ring deadline at
+ * the 4 MHz tick) against a criterion of 50%, so the tick is halved and the
+ * deadline doubles to 43,008 cycles. The tick is derived from this
  * value (tick = 2 x ceiling), so this is the ONE number that sets the
  * timebase. Override with -DMOTION_STEP_RATE_MAX_HZ=2000000u (see
  * `make test-2mhz`) to rebuild the host suite at the original ceiling; the

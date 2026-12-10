@@ -1,7 +1,7 @@
 # CNC5AX-ETH
 ## 5-Axis Ethernet Mach3 Industrial Motion Controller
 
-CNC5AX-ETH is an open hardware and firmware project for a five-axis CNC motion controller built around the **STM32F407VGT6** and **LAN8720A** Ethernet PHY.
+CNC5AX-ETH is an open hardware and firmware project for a five-axis CNC motion controller built around the **STM32F407VET6** (512 KB flash) and **LAN8720A** Ethernet PHY.
 
 The controller is designed to interface with **Mach3** over Ethernet/UDP and generate deterministic hardware-assisted **STEP/DIR** motion for five independent axes: **X, Y, Z, A, and B**.
 
@@ -16,8 +16,8 @@ This repository is the project's central engineering reference. The documentatio
 - Ethernet connectivity through LAN8720A using RMII
 - LwIP-based networking with UDP as the intended motion transport
 - Deterministic hardware-assisted STEP/DIR generation
-- Target STEP rate of up to **2 MHz per axis**
-- Minimum guaranteed capability: **3 axes simultaneously at 2 MHz**, to be demonstrated on final hardware
+- Target STEP rate of up to **1 MHz per axis** for the `STM32F407xx` firmware variant (the original project requirement was 2 MHz — see [Firmware variants](#firmware-variants))
+- Minimum guaranteed capability: **3 axes simultaneously at 1 MHz**, to be demonstrated on final hardware
 - 15 active-low digital inputs on `PE0–PE14`
 - Hardware interrupt / EXTI handling for digital inputs, with `PE2` assigned as E-STOP
 - Dedicated 10 kHz spindle PWM output
@@ -34,14 +34,14 @@ The central architectural rule is:
 
 | Function | Configuration |
 |---|---|
-| MCU | STM32F407VGT6 |
+| MCU | STM32F407VET6 (512 KB flash, 192 KB RAM) |
 | CPU | ARM Cortex-M4 with FPU + MAC |
 | Ethernet PHY | LAN8720A |
 | MCU Ethernet | Integrated STM32 Ethernet MAC |
 | MAC ↔ PHY | RMII |
 | External MCU clock | 8 MHz HSE crystal |
 | Motion axes | X, Y, Z, A, B |
-| Maximum target STEP rate | 2 MHz |
+| Maximum target STEP rate | 1 MHz (`STM32F407xx` variant; 2 MHz in the original requirement — see [Firmware variants](#firmware-variants)) |
 | Minimum simultaneous maximum-rate axes | 3 |
 | Digital inputs | 15 × active-low, `PE0–PE14` |
 | E-STOP | `PE2` |
@@ -78,8 +78,57 @@ exactly. Four findings stop it working as drawn:
 - **PR-2:** the driver socket's `EN` is active low, and the firmware
   default is now active low (`CNC_EN_ACTIVE_HIGH` = 0), so they agree.
 - **PR-3:** the driver socket's RESET and SLEEP pins float.
-- **PR-4:** the 250 ns STEP pulse is too short for a StepStick driver.
+- **PR-4:** the STEP pulse (500 ns at this variant's 2 MHz tick; 250 ns at
+  the original 4 MHz tick) is too short for a StepStick driver.
   `stepgen_configure_max_rate()` fixes it without a hardware change.
+
+---
+
+## Firmware variants
+
+| Branch | MCU | Per-axis STEP ceiling | Base tick (TIM8) | Refill deadline (N = 1024) | Why |
+|---|---|---|---|---|---|
+| `STM32F407xx` | STM32F407**VET6** (512 KB flash, 192 KB RAM) | **1 MHz** (`MOTION_STEP_RATE_MAX_HZ`) | 2 MHz / 500 ns, ARR = 83 | 256 µs = 43,008 CPU cycles | Owner decision, 2026-12: HV-04 showed the refill CPU budget could not be met at the 2 MHz ceiling / 4 MHz tick (RISK-1) |
+
+**This variant deviates from the original 2 MHz requirement** of
+`Docs/MOTION-ENGINE.md` §4.2: the per-axis STEP requirement is **1,000,000
+steps/s**, and the "at least 3 axes simultaneously" minimum applies at that
+rate. The reason is the STEP-DMA refill budget — the one piece of software
+with a hard deadline. At the 4 MHz tick the first on-target measurement
+(HV-04, Debug) was 17,555 cycles against a 21,504-cycle half-ring deadline
+(81.6 %; the criterion is ≤ 50 %). Halving the ceiling halves the tick and
+doubles the deadline. Reasoning, numbers and rejected alternatives:
+**ADR-017** in `Docs/FIRMWARE-ARCHITECTURE.md`.
+
+Consequences to know about:
+
+- `MOTION_STEP_RATE_MAX_HZ` (tagged `DEVIATES §4.2 (variant)` in
+  `Firmware/Core/Inc/cnc_motion_config.h`) is the single source of truth;
+  the tick, `TIM8` ARR, the HV-02/HV-05 expectations and every host test
+  follow from it. The controller reports it to the host in the `INFO`
+  packet (`max_step_rate_hz`).
+- STEP pulse is 500 ns (was 250 ns); DIR reversal latency is 256–512 µs
+  (was 128–256 µs); DIR setup is 1,498 ns (≥ 200 ns required).
+- The refill loop (`emit_run()`) is a single inline-asm block on Cortex-M4,
+  with the portable C loop kept as reference and fallback; it makes the
+  refill cost independent of the compiler optimisation level.
+- **Not measured on hardware yet.** Every cycle figure in the documents for
+  this variant is an estimate until HV-04 is re-run on the board. Results
+  recorded at the 4 MHz tick are kept in `Docs/HARDWARE-VALIDATION.md` and
+  marked obsolete.
+
+Build and verify (from `Firmware/`):
+
+```bash
+make test        # five host suites (motion, safety, io, net, protocol)
+make test-2mhz   # the same suites rebuilt at the original 2 MHz ceiling
+make test-arm    # asm vs C emit_run, bit-exact, on a Cortex-M4 model (qemu-arm)
+make firmware    # full image; prints flash use against the 512 KB part
+```
+
+STM32CubeIDE build configurations: **Debug = `-Og`, Release = `-Os`**; both
+are supported (the STEP-generator translation unit pins its own `-O2`, and
+the asm loop does not depend on the level).
 
 ---
 
@@ -98,7 +147,7 @@ exactly. Four findings stop it working as drawn:
                             │
                            RMII
                             ▼
-                     STM32F407VGT6
+                     STM32F407VET6
                             │
                 ┌───────────┴───────────┐
                 │                       │
@@ -174,13 +223,13 @@ Mach3-based-industrial-CNC-controller/
 │   │   ├── STM32F407/              hardware ports and on-target self-tests
 │   │   └── Host/                   simulation port for the host test suite
 │   ├── Tests/                      host verification
-│   ├── Makefile                    test | arm | firmware
+│   ├── Makefile                    test | test-2mhz | test-arm | bench | arm | firmware
 │   ├── MOTION-README.md
 │   ├── NET-README.md
 │   ├── SAFETY-README.md
 │   ├── IO-README.md
-│   ├── STM32F407VGTX_FLASH.ld
-│   ├── STM32F407VGTX_RAM.ld
+│   ├── STM32F407VETX_FLASH.ld      512 KB flash; hand-maintained, SRAM1/SRAM2 split
+│   ├── STM32F407VETX_RAM.ld
 │   └── .project, .cproject, .mxproject, .settings/
 │
 ├── Tools/
@@ -223,7 +272,7 @@ Mach3-based-industrial-CNC-controller/
 | Document | Purpose |
 |---|---|
 | [`Docs/SYSTEM-ARCHITECTURE.md`](Docs/SYSTEM-ARCHITECTURE.md) | High-level system and data-flow architecture |
-| [`Docs/PINOUT.md`](Docs/PINOUT.md) | Authoritative STM32F407VGT6 pin assignments and I/O constraints |
+| [`Docs/PINOUT.md`](Docs/PINOUT.md) | Authoritative STM32F407VET6 pin assignments and I/O constraints |
 | [`Docs/FIRMWARE-ARCHITECTURE.md`](Docs/FIRMWARE-ARCHITECTURE.md) | Firmware subsystem boundaries, priorities, real-time rules, safety and AI-development constraints |
 | [`Docs/MOTION-ENGINE.md`](Docs/MOTION-ENGINE.md) | STEP/DIR timing requirements, multi-axis behavior, buffering and acceptance criteria |
 | [`Docs/ETHERNET.md`](Docs/ETHERNET.md) | LAN8720A/RMII, Ethernet MAC/DMA, LwIP and UDP architecture |
@@ -258,7 +307,7 @@ Mach3-based-industrial-CNC-controller/
 
 ## Firmware Project State
 
-`Firmware/` contains an STM32CubeIDE project (`CNC5AX-ETH.ioc`, CubeMX 6.15.0, STM32Cube FW_F4 V1.28.0, target `STM32F407VGT6`/LQFP100) carrying the CubeMX-generated startup, clock, GPIO, DMA, timer, EXTI/NVIC and LwIP scaffolding, plus five implemented subsystems:
+`Firmware/` contains an STM32CubeIDE project (`CNC5AX-ETH.ioc`, CubeMX 6.15.0, STM32Cube FW_F4 V1.28.0, target `STM32F407VET6`/LQFP100) carrying the CubeMX-generated startup, clock, GPIO, DMA, timer, EXTI/NVIC and LwIP scaffolding, plus five implemented subsystems:
 
 | Phase | Subsystem | State |
 |---|---|---|
@@ -280,7 +329,7 @@ No phase may be reported as compliant with any requirement it has not measured o
 | Debug | SWD only (`PA13`/`PA14`); JTAG not used, which is what frees `PB4` for spindle PWM |
 | STEP | `PA8`–`PA12` = X, Y, Z, A, B — GPIO output push-pull, very-high speed, driven LOW at init |
 | DIR / enable | `PD8`–`PD12` (DIR X–B), `PD15` (`MOTOR_EN`) — GPIO output push-pull, very-high speed, DIR driven LOW at init; `MOTOR_EN` driven **HIGH** at init. `MOTOR_EN` is **active low** (`CNC_EN_ACTIVE_HIGH` = 0), so HIGH at init means the drives are disabled until firmware enables them |
-| STEP base timer | TIM8, PSC = 0, ARR = 41 → 4.000 MHz update rate (250 ns tick); TIM8 global interrupt deliberately not enabled. (TIM2 per ADR-004, superseded by **ADR-012**: DMA1's peripheral port is not a bus-matrix master and cannot reach GPIO at all, and DMA2 takes timer requests only from TIM1/TIM8) |
+| STEP base timer | TIM8, PSC = 0, ARR = 83 → 2.000 MHz update rate (500 ns tick; ARR = 41 → 4 MHz at the original 2 MHz ceiling, ADR-017); TIM8 global interrupt deliberately not enabled. (TIM2 per ADR-004, superseded by **ADR-012**: DMA1's peripheral port is not a bus-matrix master and cannot reach GPIO at all, and DMA2 takes timer requests only from TIM1/TIM8) |
 | STEP DMA | `DMA2_Stream1` / Channel 7 on the `TIM8_UP` request — memory-to-peripheral, 32-bit both sides, circular, very-high priority, peripheral increment disabled |
 | Spindle PWM | TIM3 CH1 on `PB4` (AF2), PSC = 83, ARR = 99 → 10.000 kHz, 0 % duty at init |
 | Digital inputs | `PE0`–`PE14` (15 pins) as EXTI, rising **and** falling edge, `GPIO_NOPULL` — correct, the board provides external pull-ups |
@@ -298,7 +347,7 @@ These values match ADR-004 and ADR-005 in `Docs/FIRMWARE-ARCHITECTURE.md`, as co
 
 Listed so they are not mistaken for working functionality:
 
-- **Nothing above has been confirmed on hardware.** Every claim is from source, the linker map and host tests. The 2 MHz three-axis requirement (HV-11) and the Ethernet timing-isolation requirement (HV-15) are both unmeasured, and `Docs/MOTION-ENGINE.md` Rule 8 forbids claiming either until they are.
+- **Nothing above has been confirmed on hardware.** Every claim is from source, the linker map and host tests. The 1 MHz three-axis requirement of this variant (HV-11) and the Ethernet timing-isolation requirement (HV-15) are both unmeasured, and `Docs/MOTION-ENGINE.md` Rule 8 forbids claiming either until they are.
 - The spindle PWM period is `PSC=0`/`ARR=8399` at runtime, not the `.ioc`'s `PSC=83`/`ARR=99`: identical 10.000 kHz, 8400 duty steps instead of 100 (ADR-016). The port re-applies it at boot, so a regeneration cannot revert it, and HV-51 reads it back.
 - The LED drive polarity (`CNC_LED_ACTIVE_HIGH` = 1) is **confirmed active high for the prototype** by `prototype_test/prototype_sch.pdf`. The final PCB must keep it, or HV-55 will show otherwise.
 - No Mach3 integration: the UDP and protocol layers exist (Phase 3) but nothing on the PC side speaks to them except `Tools/c5p1.py`.
@@ -366,15 +415,15 @@ The motion engine has five required independent axes: **X, Y, Z, A, B**.
 Fixed project-level requirements include:
 
 - STEP is active-high and rising-edge sensitive.
-- Target maximum STEP rate: **2 MHz** (`500 ns` nominal period).
-- At least **3 axes simultaneously at 2 MHz** must be supported deterministically.
+- Target maximum STEP rate: **2 MHz** (`500 ns` nominal period) — **1 MHz for the `STM32F407xx` variant** (owner decision, ADR-017; see [Firmware variants](#firmware-variants)).
+- At least **3 axes simultaneously at the maximum rate** (2 MHz originally, 1 MHz for the variant) must be supported deterministically.
 - The other two axes remain fully functional and are not optional.
 - STEP generation must be hardware-assisted.
 - DIR signals are active-high.
 - Minimum DIR setup time: **200 ns**.
 - Minimum DIR hold time: **200 ns**.
 - STEP pulse width should maintain a practical margin above **100 ns** and must satisfy the connected driver's requirements.
-- The 2 MHz requirement is not considered verified until it is measured on the final hardware.
+- The STEP-rate requirement (2 MHz originally, 1 MHz for the `STM32F407xx` variant) is not considered verified until it is measured on the final hardware.
 
 The STEP generation architecture is fixed as DMA-driven GPIO BSRR updates.
 The base timer used as the DMA request source is **TIM2** (see ADR-002 in
@@ -461,7 +510,7 @@ This repository is intended to be developed with AI assistance. The following ru
 7. Prefer deterministic hardware peripherals for timing-critical tasks.
 8. Use HAL where overhead is acceptable; use LL/direct register access only where measured requirements justify it.
 9. Preserve engineering margin rather than designing exactly at the theoretical limit.
-10. Do not claim compliance with the 2 MHz multi-axis requirement without real-hardware validation.
+10. Do not claim compliance with the multi-axis STEP-rate requirement (2 MHz originally, 1 MHz for the `STM32F407xx` variant) without real-hardware validation.
 11. When documentation, generated CubeMX configuration, firmware source, hardware schematic and official silicon documentation disagree, resolve the conflict using the project's documented source-of-truth hierarchy rather than guessing.
 
 ---
@@ -471,7 +520,7 @@ This repository is intended to be developed with AI assistance. The following ru
 | Area | Status |
 |---|---|
 | Five-axis hardware concept | Defined |
-| STM32F407VGT6 target | Defined |
+| STM32F407VET6 target | Defined |
 | LAN8720A + RMII Ethernet hardware | Defined |
 | Mach3 as primary host platform | Defined |
 | Mach3 SDK reference set | Available |
@@ -494,13 +543,13 @@ This repository is intended to be developed with AI assistance. The following ru
 | Full firmware build | **Links clean**, motion + network + inputs + outputs. `make firmware` verifies the whole image, including the generated files; Ethernet buffers confirmed in SRAM1 and the STEP ring in SRAM2 |
 | Motion hardware validation plan | **Written** — [`Docs/HARDWARE-VALIDATION.md`](Docs/HARDWARE-VALIDATION.md), plus on-target self-tests HV-00..HV-05 |
 | On-target self-tests | Implemented — HV-00..HV-05 (motion), HV-20..HV-25 (network), HV-40..HV-43 (inputs) and HV-50..HV-53 (outputs); **not yet run** (no hardware available) |
-| Measured CPU headroom | **Not measured** — estimated ~60-70% duty at the 2 MHz ceiling; scales down with `stepgen_configure_max_rate()` (1 MHz ceiling ≈ half). HV-04 is the gate. See RISK-1 in [`Docs/PHASE1-STATUS.md`](Docs/PHASE1-STATUS.md) |
+| Measured CPU headroom | **Not measured on the current configuration.** The one earlier measurement (4 MHz tick, Debug) was 81.6 % of its deadline and failed the 50 % criterion; this variant halves the tick (deadline 43,008 cycles) and the refill loop is a single inline-asm block. **Estimated** 22–24 % duty with the asm loop (≈ 41–46 % with the C loop) — a model, not a measurement. HV-04 is the gate. See RISK-1 in [`Docs/PHASE1-STATUS.md`](Docs/PHASE1-STATUS.md) and ADR-017 |
 | Digital inputs / E-STOP path (M3, Phase 4) | **Implemented** — register-level EXTI, assert-immediately/release-filtered E-STOP, ADR-010's physical-release interlock enforced, `STATUS.inputs` live. 151 host checks passing. **Not hardware-validated** — HV-18 and HV-40..HV-45 — see [`Docs/PHASE4-STATUS.md`](Docs/PHASE4-STATUS.md) |
 | Relay, status LEDs and spindle PWM (M9/M10, Phase 5) | **Implemented** — one interlock over both, every fault class drops them, E-STOP de-energises from the interrupt, LEDs report the ADR-010 state model. 1160 host checks passing. **Not hardware-validated** — HV-50..HV-55 — see [`Docs/PHASE5-STATUS.md`](Docs/PHASE5-STATUS.md) |
 | Mach3 host-side plugin | Not started — and now the only thing left. Its obligations are recorded in [`Docs/MACH3-INTERFACE.md`](Docs/MACH3-INTERFACE.md) §8 and §9 |
 | Final UDP application protocol | **C5P1 v1 on UDP 55010** — specified in [`Docs/PROTOCOL.md`](Docs/PROTOCOL.md), implemented and host-tested (ADR-014) |
 | PC-side test client | `Tools/c5p1.py` — drives the controller without Mach3; verified byte-for-byte against the firmware codec |
-| Verified 3-axis @ 2 MHz performance | **Not validated** — requires HV-11 on real hardware; explicitly not claimed |
+| Verified 3-axis @ 1 MHz performance (variant; 2 MHz originally) | **Not validated** — requires HV-11 on real hardware; explicitly not claimed |
 | Motion timing under Ethernet load | **Not validated** — HV-15, the empirical form of the project's central rule. Runnable now that Phase 2 exists; needs the board |
 | Production-ready firmware | Not yet complete |
 
