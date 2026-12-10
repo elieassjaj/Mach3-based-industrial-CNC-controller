@@ -9,6 +9,37 @@ This repository is the project's central engineering reference. The documentatio
 
 ---
 
+## Branch policy: this is the development branch
+
+> **`develop_branch1` is the development and test branch.** It is where
+> experiments, bench tests and new work happen first. It is **not a release**
+> of any product variant, and nothing on it is a promise of what a given
+> microcontroller can do.
+
+The firmware is versioned **per microcontroller**. Each variant lives on its
+own branch and offers only the features and performance that its own MCU can
+deliver:
+
+| Branch | Role | Target MCU | Maximum STEP rate |
+|---|---|---|---|
+| `develop_branch1` | Development and tests (this branch) | STM32F407VGT6 | Not a guarantee: the 2 MHz figure below is a **design target under test**, and Debug builds have so far **failed** the CPU-load criterion (HV-04, see [`Docs/HARDWARE-VALIDATION.md`](Docs/HARDWARE-VALIDATION.md) §6) |
+| `STM32F407xx` | Firmware optimised for the STM32F407 | STM32F407VGT6 | **1 MHz** per axis (not 2 MHz), chosen to fit the F407's 168 MHz clock and this project's DMA→BSRR architecture |
+| `main` | Stable line | per release | Whatever the release branch states |
+
+Consequences for reading this repository:
+
+- Where the documents on this branch say **2 MHz**, that is the original
+  project target. It is the goal being tested here, not what the F407
+  variant is specified to deliver. The F407 variant's ceiling is 1 MHz
+  (`stepgen_configure_max_rate(1000000u)` is already the supported way to
+  get that tick rate; see RISK-1 in [`Docs/PHASE1-STATUS.md`](Docs/PHASE1-STATUS.md)).
+- A feature, rate or limit belongs to the branch of the MCU that was
+  validated for it. Do not carry a figure from one branch to another.
+- Changes that only make sense for the F407 are made on `STM32F407xx`;
+  new experiments and bench results are recorded here first.
+
+---
+
 ## Project Goals
 
 - Five independent motion axes: X, Y, Z, A, B
