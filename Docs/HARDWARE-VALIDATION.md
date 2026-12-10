@@ -3,8 +3,19 @@
 ## 1. Why this document exists
 
 `Docs/MOTION-ENGINE.md` Rule 8 and §30, and `Docs/FIRMWARE-ARCHITECTURE.md`
-Rule 10, forbid claiming compliance with the 2 MHz / 3-axis requirement
-from code inspection, simulation or theoretical peripheral capability.
+Rule 10, forbid claiming compliance with the STEP-rate / 3-axis
+requirement from code inspection, simulation or theoretical peripheral
+capability.
+
+> **Configuration change — read this first (ADR-017).** For the
+> `STM32F407xx` firmware variant the per-axis STEP requirement is **1 MHz**
+> (not the original 2 MHz) and the base tick is **2 MHz / 500 ns** (TIM8
+> ARR = 83, not 41). Every expected value below is written for that
+> configuration. Where this document quotes the original 2 MHz / 4 MHz
+> values it says so. **Any result recorded in §6 before this change was
+> taken at the 4 MHz tick and is marked obsolete there; it is kept as
+> history, not as evidence for the current configuration.** The target part
+> is the STM32F407VET6 (512 KB flash); the tests are unaffected by that.
 
 This is the procedure that turns those requirements into measurements.
 Until a test here has been executed on the real board and its result
@@ -30,15 +41,15 @@ HV-0x is implemented in
 
 | Item | Minimum | Why |
 |---|---|---|
-| Oscilloscope | ≥ 200 MHz, ≥ 1 GSa/s, 2 ch | A 250 ns pulse needs ≳ 5 samples on each edge |
+| Oscilloscope | ≥ 200 MHz, ≥ 1 GSa/s, 2 ch | A 500 ns pulse needs ≳ 5 samples on each edge (the original 250 ns pulse needed the same instrument) |
 | Logic analyser | ≥ 100 MSa/s, 8 ch | 10 ns resolution; enough for ±1 tick on all 10 STEP/DIR lines |
-| Probes | 10:1, short ground spring | A ground clip lead fabricates ringing on a 250 ns edge |
+| Probes | 10:1, short ground spring | A ground clip lead fabricates ringing on a 500 ns pulse |
 | Ethernet load generator | PC with `iperf3` or similar | HV-15 needs line-rate traffic at the controller |
 | SWD probe | ST-LINK or similar | Reading self-test results and DWT counters |
 
 **Probing note.** Probe at the driver-side end of the STEP/DIR track, not
-at the MCU pin, and always with a short ground spring. At 2 MHz with
-250 ns pulses a standard ground lead adds enough inductance to produce
+at the MCU pin, and always with a short ground spring. At 1 MHz with
+500 ns pulses a standard ground lead adds enough inductance to produce
 overshoot that is an artefact of the probe, not of the controller.
 
 ---
@@ -101,10 +112,13 @@ Every tick writes `set_bits | (all_step_pins << 16)`. If `BR` won over
 *Method.* Timebase stopped: write `mask | (mask << 16)`, read back `ODR`.
 *Pass.* `ODR & mask == mask`, then `0` after a reset-only write.
 
-### HV-02 — Base tick is exactly 4 MHz
+### HV-02 — Base tick is exactly the configured tick (2 MHz)
 
-*Pass.* `TIM8_CLK / (ARR+1) == 4 000 000` with no rounding. A fractional
-divider would put a systematic error on every commanded feed rate.
+*Pass.* `TIM8_CLK / (ARR+1) == 2 000 000` (ARR = 83) with no rounding, and
+equal to `stepgen_port_get_tick_hz()` — the tick the engine is *configured*
+for, which is `STEPGEN_TICK_HZ` unless `stepgen_configure_max_rate()` has
+lowered it. (Originally 4 000 000 with ARR = 41.) A fractional divider would
+put a systematic error on every commanded feed rate.
 
 ### HV-03 — Ring buffer is in SRAM2
 
@@ -118,23 +132,40 @@ and the Ethernet/motion bus isolation does not exist.
 The host benchmark (`make bench`) is an x86 algorithm proxy and proves
 nothing about the Cortex-M4. This is the only legitimate source.
 
-*Method.* Run HV-12 (5 axes at 2 MHz) for ≥ 60 s, read
-`stepgen_status_t.fill_cycles_max` (DWT-timed around each refill).
+*Method.* Run HV-12 (5 axes at the 1 MHz ceiling) for ≥ 60 s, read
+`stepgen_status_t.fill_cycles_max` (DWT-timed around each refill). From the
+debugger, after `call stepgen_stim_max_rate(5, N)`:
+`print 'stepgen.c'::g_fill_cycles_max`.
 
-*Deadline.* One ring half = 512 ticks = 128 µs = 21 504 cycles at 168 MHz.
-*Pass.* `fill_cycles_max * 2 < 21 504`, i.e. ≤ 50% duty (Rule 5: margin,
-not the specification boundary).
+*Deadline.* One ring half = 512 ticks = **256 µs = 43 008 cycles** at
+168 MHz (was 128 µs = 21 504 cycles at the 4 MHz tick).
+*Pass.* `fill_cycles_max * 2 < 43 008`, i.e. **`fill_cycles_max` <
+21 504** — ≤ 50% duty (Rule 5: margin, not the specification boundary).
+Record the result at **both** CubeIDE configurations, Debug (`-Og`) and
+Release (`-Os`); both must pass.
 
-*Expectation and risk.* Reading the generated code, the emission loop is
-about **25 cycles per tick**, which would be roughly **60% duty** — an
-expected **FAIL** of the 50% criterion. That is RISK-1 in
-`Docs/PHASE1-STATUS.md`. The figure is instruction counting, not a
-measurement; HV-04 decides. Mitigations are listed with RISK-1.
+*Expectation and risk — ESTIMATES, not measurements.* The refill does the
+same work per half as before; only the deadline changed. From a Cortex-M4
+timing model driven by an execution trace of the real code, calibrated on
+the one real data point (model 17 652 vs measured 17 555 cycles, `-Og`,
+C loop), the expected figures are: C loop ≈ 17.7 k at `-Og`/`-O2` (≈ 41%
+of 43 008) and ≈ 19.7 k at `-Os` (≈ 46%); the single-asm `emit_run`
+≈ 9.4–10.5 k at every level (≈ 22–24%). All of these would pass; none is a
+claim until measured. If the measured value is outside the estimate by
+more than ~10%, the model is wrong and the estimate must not be quoted.
+That is RISK-1 in `Docs/PHASE1-STATUS.md`.
+
+*Prior result (obsolete).* At the original 4 MHz tick (deadline 21 504,
+criterion < 10 752) the Debug build measured 17 555 cycles at `-Og` and
+21 029 at `-O0`: a FAIL of that configuration, kept in §6 as history. It
+says nothing about the current configuration except that the cycle count
+per refill is a valid calibration point for the estimates above.
 
 ### HV-05 — Emergency-stop path duration
 
-*Pass.* Completes in fewer cycles than one base tick (42 cycles at
-168 MHz / 4 MHz), so no STEP edge can be emitted after the stop begins.
+*Pass.* Completes in fewer cycles than one base tick (**84 cycles** at
+168 MHz / 2 MHz; was 42 at the 4 MHz tick), so no STEP edge can be emitted
+after the stop begins.
 
 ### HV-06 — EN polarity agrees with the board and with CubeMX
 
@@ -160,30 +191,31 @@ drives connected, `SAFE_IDLE` must leave the motors free to turn by hand.
 
 ## 5. Waveform tests (HV-1x)
 
-### HV-10 — Single-axis 2 MHz waveform
+### HV-10 — Single-axis 1 MHz waveform
 
-*Stimulus.* `stepgen_stim_max_rate(1, 10)`.
+*Stimulus.* `stepgen_stim_max_rate(1, 10)` (runs at `stepgen_max_rate_hz()`,
+1 MHz by default).
 *Measure on STEP_X (PA8), 200 ns/div.*
 
 | Quantity | Requirement | Expected |
 |---|---|---|
-| Period | 500 ns | 500 ns ± timer accuracy |
-| Frequency | 2.000 MHz | 2.000 MHz |
-| High time | > 100 ns | 250 ns |
-| Low time | > 100 ns | 250 ns |
+| Period | 1 µs | 1 µs ± timer accuracy |
+| Frequency | 1.000 MHz | 1.000 MHz |
+| High time | > 100 ns | 500 ns |
+| Low time | > 100 ns | 500 ns |
 | Rise time | clean, monotonic | load-dependent |
 | Overshoot / ringing | must not re-cross the driver's input threshold | — |
 
 Also record a frequency-counter reading over ≥ 10 s. Drift here is a
 clock-tree error, not a generator error.
 
-### HV-11 — Three axes simultaneously at 2 MHz (**the requirement**)
+### HV-11 — Three axes simultaneously at 1 MHz (**the requirement**)
 
 *Stimulus.* `stepgen_stim_max_rate(3, 60)` — X, Y, Z.
 
 | Quantity | Pass criterion |
 |---|---|
-| Per-axis frequency | 2.000 MHz ± 0.01% on all three |
+| Per-axis frequency | 1.000 MHz ± 0.01% on all three |
 | Missing pulses in 60 s | 0 |
 | Extra pulses in 60 s | 0 |
 | Inter-axis skew | record; expected ~0, since one BSRR write drives all five pins (ADR-005) |
@@ -193,7 +225,7 @@ clock-tree error, not a generator error.
 `stepgen_status_t.pos_output`. They must agree exactly. This is the test
 that demonstrates the **minimum guaranteed capability** of §4.2.
 
-### HV-12 — Five axes simultaneously at 2 MHz
+### HV-12 — Five axes simultaneously at 1 MHz
 
 *Stimulus.* `stepgen_stim_max_rate(5, 60)`. Exceeds the requirement.
 Record either way; if it passes it may be reported as *measured*, never
@@ -201,9 +233,11 @@ as *expected*.
 
 ### HV-13 — Mixed incommensurate rates
 
-*Stimulus.* `stepgen_stim_mixed_rates(60)` — 2 MHz / 1999999 Hz / 1 MHz /
-666667 Hz / 333331 Hz, chosen so the relationship between axes is
-exercised at every relative phase.
+*Stimulus.* `stepgen_stim_mixed_rates(60)` — with C = `stepgen_max_rate_hz()`
+= 1 MHz: 1 000 000 / 999 999 / 500 000 / 333 334 / 166 665 Hz (C, C−1,
+C/2, C/3+1, C/6−1), chosen so the relationship between axes is exercised
+at every relative phase. (The original set at the 2 MHz ceiling was
+2 000 000 / 1 999 999 / 1 000 000 / 666 667 / 333 331 Hz.)
 
 *Pass.* Each axis's edge count matches `floor(rate × duration)` exactly;
 no pulse narrower than 200 ns.
@@ -211,14 +245,16 @@ no pulse narrower than 200 ns.
 ### HV-14 — DIR setup and hold (**ADR-006's margins**)
 
 *Stimulus.* `stepgen_stim_dir_reversal(30)` — Y reverses every two ring
-periods at 2 MHz, which is ADR-006's stated operating regime.
+periods at the 1 MHz ceiling, which is ADR-006's stated operating regime.
+A ring period is now 512 µs, so a reversal can take up to 512 µs to reach
+the pins (ADR-017).
 
 *Measure* STEP_Y (PA9) and DIR_Y (PD9), 10 ns resolution or better.
 
 | Quantity | Requirement | ADR-006 prediction |
 |---|---|---|
-| DIR hold (last STEP edge → DIR change) | ≥ 200 ns | ≥ 250 ns structurally, independent of software latency |
-| DIR setup (DIR change → first STEP edge) | ≥ 200 ns | `(g+1)×250 − L` = 498 ns at `g = 3`, `L ≈ 502 ns` |
+| DIR hold (last STEP edge → DIR change) | ≥ 200 ns | ≥ 500 ns structurally (`T`), independent of software latency; ≈ 1 002 ns at the worst-case `L` |
+| DIR setup (DIR change → first STEP edge) | ≥ 200 ns | `(g+1)×500 − L` = **1 498 ns** at `g = 3`, `L ≈ 502 ns` (498 ns at the original 250 ns tick) |
 | Spurious STEP during a DIR change | none | none |
 
 *Method.* Capture ≥ 1000 reversals; report the **minimum** observed setup
@@ -229,12 +265,13 @@ two line items the ADR itself flags as external estimates (Cortex-M4
 exception entry ≈ 12 cycles, AHB1 GPIO write ≈ 2 cycles) and one proposed
 numeric reading of a qualitative rule (a ≈300 ns WCET ceiling for
 priority-0/1 handlers). This test measures the outcome those estimates
-feed. Record the **minimum setup** and compare against 498 ns: a
+feed. Record the **minimum setup** and compare against 1 498 ns: a
 materially smaller value means `L` is worse than budgeted and ADR-006's
 row 2 needs revisiting.
 
 The host suite already asserts the same properties on the reconstructed
-waveform and measures 12500 ns hold / 750 ns setup. HV-14 confirms it on
+waveform and measures 25000 ns hold / 1500 ns setup (12500 / 750 ns at the
+original tick). HV-14 confirms it on
 silicon, where the GPIOD write is a real CPU store subject to real
 interrupt latency — which the host simulation cannot model.
 
@@ -274,9 +311,10 @@ not collapsed.
 
 *Method.* Stall the refill deliberately (a breakpoint in
 `DMA2_Stream1_IRQHandler`, or an artificially long higher-priority ISR)
-while running at 2 MHz.
+while running at the 1 MHz ceiling.
 
-*Pass.* Within one ring half the engine enters `FAULT` with
+*Pass.* Within one ring half (**256 µs**; 128 µs originally) the engine
+enters `FAULT` with
 `STEPGEN_FAULT_BUFFER_UNDERRUN`, STEP goes low, and `EN` deasserts.
 **No stale replay of the previous half may reach the pins.**
 
@@ -286,7 +324,7 @@ This is a safety test: a stale replay is uncommanded machine motion.
 
 The counterpart to HV-16, and the one that is easy to get backwards.
 
-*Method.* Run at 2 MHz, then stop feeding segments.
+*Method.* Run at the 1 MHz ceiling, then stop feeding segments.
 
 *Pass.* STEP stops, `STEPGEN_FAULT_SEGMENT_STARVED` is reported, and
 **`EN` stays HIGH** — per ADR-010's owner-confirmed decision, so a paused
@@ -298,7 +336,7 @@ axis still resists being turned by hand.
 
 The PE2 EXTI handler exists as of Phase 4 (M3), so this is now runnable.
 
-*Method.* Run HV-12's five-axis 2 MHz stimulus and flood the Ethernet link
+*Method.* Run HV-12's five-axis 1 MHz stimulus and flood the Ethernet link
 at the same time. Trigger the scope on the falling edge of `PE2` and
 capture `PE2`, one STEP pin and `EN` (`PD15`).
 
@@ -320,7 +358,7 @@ HV-18 is closed in three bench steps, each recorded in §6:
 | Step | Covers |
 |---|---|
 | ESTOP-01 | EN cut, latch, refused clear, explicit clear. Idle, no motion. |
-| ESTOP-02 | Last STEP edge after the PE2 falling edge, with 1–5 axes at 2 MHz. Debugger-driven. |
+| ESTOP-02 | Last STEP edge after the PE2 falling edge, with 1–5 axes at 1 MHz. Debugger-driven. |
 | ESTOP-03 | The same with the Ethernet link loaded and motion started by the host. |
 
 HV-18 itself stays PARTIAL until ESTOP-02 and ESTOP-03 pass and the worst
@@ -342,13 +380,15 @@ expected `PD15` levels are: `SAFE_IDLE` ≈ 3.3 V, `READY` ≈ 0 V,
 | E release, wait | stays `EMERGENCY_STOP`, ERR LED on, EN not re-enabled |
 | F clear after release | `true`, `SAFE_IDLE`, EN still disabled |
 
-Reading the number. 1.55 µs is about 260 CPU cycles and 6 base ticks
-(250 ns). It is the whole chain: input synchroniser, NVIC entry, the call
+Reading the number. 1.55 µs is about 260 CPU cycles, i.e. 6 base ticks of
+the original 250 ns tick (3 ticks of the current 500 ns tick; the
+measurement itself is in time and does not depend on the tick). It is the
+whole chain: input synchroniser, NVIC entry, the call
 chain in `safety_estop_isr`, and the `PD15` write, which is the fourth
-register write in `stepgen_port_emergency_stop()`. HV-05's "42 cycles"
+register write in `stepgen_port_emergency_stop()`. HV-05's "42 cycles" (84 at the current tick)
 times only the register writes, so the two figures are not in conflict.
-At 2 MHz per axis (500 ns period) 1.55 µs is up to three further STEP
-pulses per axis, which is why ESTOP-02 measures the STEP lines directly.
+At 1 MHz per axis (1 µs period) 1.55 µs is up to two further STEP
+pulses per axis (three at the original 2 MHz), which is why ESTOP-02 measures the STEP lines directly.
 
 Not reported for this run, to be added if available: the per-trial values,
 the scope capture of the worst trial, the PE2 fall time, and `g_state` /
@@ -622,7 +662,7 @@ clear-fault` (accepted, state stays `READY`, `EN` still asserted) and
 
 The protocol-layer counterpart to HV-15, and the reason both exist.
 
-*Method.* Run HV-11's three-axis 2 MHz stimulus while streaming motion
+*Method.* Run HV-11's three-axis 1 MHz stimulus while streaming motion
 blocks and flooding the link with unrelated traffic.
 
 *Pass.* STEP timing on the scope is indistinguishable from HV-11 with a
@@ -695,7 +735,8 @@ with `PE2` idle.
 sanity limit, not a budget.
 
 *Why it matters.* These vectors sit above the STEP ring refill (ADR-004),
-so their cost comes out of the refill's 128 µs deadline every time an input
+so their cost comes out of the refill's 256 µs deadline (128 µs at the
+original tick) every time an input
 moves. HV-04 holds the other half of that budget. This figure deliberately
 **excludes** the stop itself (HV-05) and NVIC entry latency (neither), so
 it is not an E-STOP latency number and must not be quoted as one.
@@ -703,7 +744,7 @@ it is not an E-STOP latency number and must not be quoted as one.
 ### HV-44 — Chatter does not reach the motion engine
 
 *Method.* Wire a real (ideally worn) mechanical switch to a non-E-STOP
-input. Operate it 50 times while HV-11's three-axis 2 MHz stimulus runs.
+input. Operate it 50 times while HV-11's three-axis 1 MHz stimulus runs.
 
 *Pass.* STEP timing on the scope is unchanged; the reported input state
 changes exactly 50 times, not once per bounce; `safety_input_get_status()`
@@ -835,26 +876,35 @@ one constant in `cnc_io_config.h` — it is an assumption, not a measurement
 `NOT RUN` is the correct entry until hardware exists. It must not be
 replaced by an expectation.
 
+**Configuration change (ADR-017).** Rows below were first written for the
+2 MHz ceiling / 4 MHz tick. Results taken **before** the move to the 1 MHz
+ceiling / 2 MHz tick (TIM8 ARR 41 → 83) describe a configuration that no
+longer exists; they are kept as history, labelled **OBSOLETE**, and the
+test they belong to is **NOT RUN** on the current configuration until
+repeated. Results that are static (the linked map) or do not depend on the
+tick (EN-cut timing, `PD15` level at reset) are kept and say so.
+
 | Test | Result | Measured | Date | Notes |
 |---|---|---|---|---|
-| HV-00 STEP DMA path | NOT RUN | — | — | Settles ADR-012 |
+| HV-00 STEP DMA path | NOT RUN | — | — | Settles ADR-012. At the 2 MHz tick the stream should make 2 000 transfers per millisecond (4 000 at the old tick) |
 | HV-01 BSRR priority | NOT RUN | — | — | |
-| HV-02 Tick frequency | NOT RUN | — | — | |
-| HV-03 SRAM2 placement | **PASS (static)** | `0x2001C000`–`0x2001D000` | 2026-09-16 | Confirmed in the linked map; re-confirm at runtime on target |
-| HV-04 Refill cost | **FAIL** (provisional, Debug builds only) | `fill_cycles_max` **17 555** cycles (81.6 % of 21 504) at -Og, 5 axes at 2 MHz, 60 s; **21 029** (97.8 %) at -O0, 30 s | 2026-11-12 (as reported) | Criterion is ≤ 10 752 (50 %). Read with `print 'stepgen.c'::g_fill_cycles_max` after a debugger `call stepgen_stim_max_rate(5, N)`. No underrun while the stimulus was being fed. Not yet measured at -O2/-Os; RISK-1 stays open. |
-| HV-05 E-STOP path | NOT RUN | — | — | |
+| HV-02 Tick frequency | NOT RUN | — | — | Expect `TIM8_CLK/(ARR+1)` = 2 000 000, ARR = 83 |
+| HV-03 SRAM2 placement | **PASS (static)** | `0x2001C000`–`0x2001D000` | 2026-09-16 | Confirmed in the linked map; re-confirm at runtime on target. Static result, not a hardware measurement; the VET6 retarget (512 KB flash linker script) keeps `.stepgen_ram` at the same address in the link map (checked by `make firmware`, not on target) |
+| HV-04 Refill cost | **NOT RUN** (current configuration) | — | — | Deadline now 43 008 cycles; criterion `fill_cycles_max` < 21 504 (50 %) at **both** Debug (`-Og`) and Release (`-Os`). Estimates only, not results: ≈ 9.4–10.5 k with the asm `emit_run`, ≈ 17.7–19.7 k with the C loop. Read with `print 'stepgen.c'::g_fill_cycles_max` after a debugger `call stepgen_stim_max_rate(5, N)`. RISK-1 stays open until this is measured. |
+| HV-04 Refill cost — **OBSOLETE** (4 MHz tick) | **FAIL** (provisional, Debug builds only) — *obsolete: different configuration* | `fill_cycles_max` **17 555** cycles (81.6 % of 21 504) at -Og, 5 axes at 2 MHz, 60 s; **21 029** (97.8 %) at -O0, 30 s | 2026-11-12 (as reported) | Taken at the original 2 MHz ceiling / 4 MHz tick; criterion was ≤ 10 752 (50 %). No underrun while the stimulus was being fed. Kept as history and as the calibration point for the current estimates; it is not evidence about the current configuration. |
+| HV-05 E-STOP path | NOT RUN | — | — | Budget < 84 cycles (one 2 MHz tick) |
 | HV-06 EN polarity | NOT RUN | — | — | `CNC_EN_ACTIVE_HIGH` vs board pull and CubeMX PD15 level |
-| HV-10 1 axis @ 2 MHz | NOT RUN | — | — | |
-| HV-11 3 axes @ 2 MHz | NOT RUN | — | — | **The §30 requirement** |
-| HV-12 5 axes @ 2 MHz | NOT RUN | — | — | Beyond requirement |
-| HV-13 Mixed rates | NOT RUN | — | — | |
-| HV-14 DIR setup/hold | NOT RUN | — | — | Validates ADR-006's `L` budget |
+| HV-10 1 axis @ 1 MHz | NOT RUN | — | — | Expect 1 µs period, 500 ns high / 500 ns low |
+| HV-11 3 axes @ 1 MHz | NOT RUN | — | — | **The §30 requirement** (1 MHz for this variant, ADR-017) |
+| HV-12 5 axes @ 1 MHz | NOT RUN | — | — | Beyond requirement |
+| HV-13 Mixed rates | NOT RUN | — | — | 1 000 000 / 999 999 / 500 000 / 333 334 / 166 665 Hz |
+| HV-14 DIR setup/hold | NOT RUN | — | — | Validates ADR-006's `L` budget; expect setup 1 498 ns, hold ≥ 500 ns |
 | HV-15 Ethernet isolation | NOT RUN | — | — | Phase 2 code now exists; needs the board |
-| HV-16 Underrun safety | NOT RUN | — | — | |
+| HV-16 Underrun safety | NOT RUN | — | — | Fault within one half = 256 µs |
 | HV-17 Pause holds with EN live | NOT RUN | — | — | ADR-010 |
-| HV-18 E-STOP response | PARTIAL | EN cut only, at idle (see ESTOP-01) | 2026-11-11 | STEP-in-motion and loaded-link halves still open: ESTOP-02, ESTOP-03. **The one that matters** |
-| ESTOP-01 EN cut, latch, explicit clear | **PASS** | worst PE2↓→PD15 disable Δt₁ = **1.55 µs** over 10 trials (1.40 µs max of first 5, 1.55 µs max of last 5) | 2026-11-11 (as reported) | Bench, drivers/motors/relay absent, no motion. HEAD `97df451`, `CNC_EN_ACTIVE_HIGH=0`. Steps A–F all as expected. Not reported: per-trial values, scope photo, PE2 fall time. |
-| HV-06b PD15 stays disabled from reset | **PASS** (as reported) | `PD15` stayed HIGH in reset, boot, idle and `EMERGENCY_STOP`; never LOW | 2026-11-12 | Build `41c4888` (`CNC_EN_ACTIVE_HIGH=0` default; `PD15.PinState=GPIO_PIN_SET` in `.ioc` and `gpio.c`), reflashed. Not reported: instrument, capture, or the HV-06 self-test readout (`CNC_RUN_SELFTEST_AT_BOOT` defaults to 0, so the self-test does not run unless enabled). The 'no LOW at power-up' claim rests on the report, not on a stored capture. |
+| HV-18 E-STOP response | PARTIAL | EN cut only, at idle (see ESTOP-01) | 2026-11-11 | STEP-in-motion and loaded-link halves still open: ESTOP-02, ESTOP-03. **The one that matters** *ESTOP-02/03 are NOT RUN and must be run on the current configuration.* |
+| ESTOP-01 EN cut, latch, explicit clear | **PASS** | worst PE2↓→PD15 disable Δt₁ = **1.55 µs** over 10 trials (1.40 µs max of first 5, 1.55 µs max of last 5) | 2026-11-11 (as reported) | Bench, drivers/motors/relay absent, no motion. HEAD `97df451`, `CNC_EN_ACTIVE_HIGH=0`. Steps A–F all as expected. Not reported: per-trial values, scope photo, PE2 fall time. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
+| HV-06b PD15 stays disabled from reset | **PASS** (as reported) | `PD15` stayed HIGH in reset, boot, idle and `EMERGENCY_STOP`; never LOW | 2026-11-12 | Build `41c4888` (`CNC_EN_ACTIVE_HIGH=0` default; `PD15.PinState=GPIO_PIN_SET` in `.ioc` and `gpio.c`), reflashed. Not reported: instrument, capture, or the HV-06 self-test readout (`CNC_RUN_SELFTEST_AT_BOOT` defaults to 0, so the self-test does not run unless enabled). The 'no LOW at power-up' claim rests on the report, not on a stored capture. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | ESTOP-02 STEP cut in motion | NOT RUN | — | — | Debugger-driven stimulus, no Ethernet load |
 | ESTOP-03 STEP cut under Ethernet load | NOT RUN | — | — | Host-driven via `Tools/c5p1.py`; needs HV-30/HV-33 first |
 | HV-20 PHY reset pulse | NOT RUN | — | — | ADR-013; also test a warm MCU reset |
@@ -887,9 +937,14 @@ replaced by an expectation.
 
 ## 7. What the host test suite already establishes
 
-`cd Firmware && make test` — 1163 motion checks, 151 input/E-STOP checks,
-1160 output/spindle checks, 130 network checks and 347 protocol checks,
-all passing at the time of writing. The motion suite reconstructs the pin
+`cd Firmware && make test` — 1164 motion checks, 151 input/E-STOP checks,
+1160 output/spindle checks, 130 network checks and 416 protocol checks,
+all passing at the time of writing. `make test-2mhz` runs the same suites
+rebuilt at the original 2 MHz ceiling (all passing), so the tests are
+shown to follow the configured ceiling rather than a hard-coded number.
+`make test-arm` runs the real `stepgen_core.c` on a Cortex-M4 model
+(qemu-arm) and compares the single-asm `emit_run` against the C loop, bit
+for bit — a statement about equivalence, not about timing on silicon. The motion suite reconstructs the pin
 waveform from the BSRR word stream and the CPU-timed DIR writes, then
 measures it in nanoseconds, so it checks the same properties HV-1x will.
 
@@ -926,14 +981,14 @@ establishes nothing about UDP, lwIP or the wire — that is HV-30..HV-36.
 
 | Property | Host result |
 |---|---|
-| 2 MHz on one axis, exact step count | pass |
-| 5 axes at 2 MHz simultaneously, all exact | pass |
+| Ceiling rate (1 MHz) on one axis, exact step count | pass |
+| 5 axes at the ceiling simultaneously, all exact | pass |
 | Every tick is all-five-high or all-five-low (one BSRR word) | pass |
-| Pulse exactly one tick (250 ns) wide, never wider | pass |
+| Pulse exactly one tick (500 ns) wide, never wider | pass |
 | At least one low tick between pulses | pass |
-| Long-run rate accuracy across mixed rates | pass (exact, 4 M ticks) |
-| DIR hold ≥ 200 ns | pass (12500 ns) |
-| DIR setup ≥ 200 ns | pass (750 ns) |
+| Long-run rate accuracy across mixed rates | pass (exact, 2 M ticks = 1 s) |
+| DIR hold ≥ 200 ns | pass (25000 ns) |
+| DIR setup ≥ 200 ns | pass (1500 ns) |
 | All 200 reversals in a long run honour the guard | pass |
 | No STEP on the tick the DIR line changes | pass |
 | Reversals faster than a ring period stall, never drop | pass (0 violations) |
