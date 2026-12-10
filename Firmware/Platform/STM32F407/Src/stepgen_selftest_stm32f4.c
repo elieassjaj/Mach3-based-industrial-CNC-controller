@@ -86,11 +86,17 @@ static void hv01_bsrr_priority(void)
 /* ---------------------------------------------------------------------- */
 static void hv02_tick_frequency(void)
 {
+    /* Compare against the tick the engine is CONFIGURED for, not the
+     * compile-time default: stepgen_configure_max_rate() may legally have
+     * lowered it, and the timer must then agree with that, not with
+     * STEPGEN_TICK_HZ. At the default ceiling this is 2 MHz (ARR = 83). */
+    const uint32_t expect = stepgen_port_get_tick_hz();
     const uint32_t arr    = STEPGEN_TIM->ARR;
     const uint32_t actual = STEPGEN_TIM_CLK_HZ / (arr + 1u);
     const bool exact = (actual * (arr + 1u) == STEPGEN_TIM_CLK_HZ)
-                    && (actual == STEPGEN_TICK_HZ);
-    record(HV_02_TICK_FREQUENCY, exact, actual, STEPGEN_TICK_HZ);
+                    && (actual == expect)
+                    && (arr == STEPGEN_TIM_ARR_FOR(expect));
+    record(HV_02_TICK_FREQUENCY, exact, actual, expect);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -146,11 +152,47 @@ static void hv05_estop_latency(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* HV-06  EN polarity agrees with the board and with CubeMX.               */
+/* ---------------------------------------------------------------------- */
+/*
+ * Two failures, both of which leave the drives energised when the firmware
+ * believes they are off:
+ *
+ *   bit 0  PD15 was already an output at the ENABLED level when
+ *          stepgen_init() took over. MX_GPIO_Init() applies CubeMX's
+ *          initial level about two seconds earlier, so CNC_EN_ACTIVE_HIGH
+ *          and that level disagree (cnc_motion_config.h explains the fix).
+ *   bit 1  PD15 is not at the disabled level now, in SAFE_IDLE. This would
+ *          mean something other than the engine is driving the pin.
+ *
+ * `expected` carries CNC_EN_ACTIVE_HIGH, so the result records which
+ * polarity the build was tested with.
+ */
+static void hv06_en_polarity(void)
+{
+    uint32_t detail = 0u;
+
+    if (stepgen_port_en_enabled_at_boot()) {
+        detail |= 1u;
+    }
+
+    const bool pin_high = (STEPGEN_GPIO_EN->ODR & EN_PIN_MASK_GPIOD) != 0u;
+    if (stepgen_en_enabled_from_pin(pin_high, CNC_EN_ACTIVE_HIGH != 0)) {
+        detail |= 2u;
+    }
+
+    record(HV_06_EN_POLARITY, detail == 0u, detail,
+           (uint32_t)CNC_EN_ACTIVE_HIGH);
+}
+
+/* ---------------------------------------------------------------------- */
 
 bool stepgen_selftest_run_all(void)
 {
     memset(s_res, 0, sizeof(s_res));
 
+    /* First, before any test drives the pins: it reads the boot state. */
+    hv06_en_polarity();
     hv02_tick_frequency();
     hv01_bsrr_priority();
     hv03_sram2_placement();
@@ -208,7 +250,7 @@ bool stepgen_stim_max_rate(uint32_t n_axes, uint32_t seconds)
         return false;
     }
     for (uint32_t a = 0; a < n_axes; a++) {
-        hz[a] = (double)MOTION_STEP_RATE_MAX_HZ;
+        hz[a] = (double)stepgen_max_rate_hz();
     }
     return queue_constant(hz, seconds);
 }
@@ -221,8 +263,8 @@ bool stepgen_stim_dir_reversal(uint32_t seconds)
 
     memset(&fwd, 0, sizeof(fwd));
     memset(&rev, 0, sizeof(rev));
-    fwd.rate[MOTION_AXIS_Y] =  stepgen_rate_from_hz((double)MOTION_STEP_RATE_MAX_HZ);
-    rev.rate[MOTION_AXIS_Y] = -stepgen_rate_from_hz((double)MOTION_STEP_RATE_MAX_HZ);
+    fwd.rate[MOTION_AXIS_Y] =  stepgen_rate_from_hz((double)stepgen_max_rate_hz());
+    rev.rate[MOTION_AXIS_Y] = -stepgen_rate_from_hz((double)stepgen_max_rate_hz());
     /* Slower than one ring period, which is ADR-006's operating regime. */
     fwd.duration_ticks = 2u * STEPGEN_RING_TICKS;
     rev.duration_ticks = 2u * STEPGEN_RING_TICKS;
@@ -250,8 +292,12 @@ bool stepgen_stim_mixed_rates(uint32_t seconds)
     /* Deliberately incommensurate, so the relationship between axes is
      * exercised at every relative phase rather than only when they happen
      * to step together. */
+    /* Relative to the configured ceiling C (1 MHz: 1,000,000 / 999,999 /
+     * 500,000 / 333,334 / 166,665). */
+    const double c = (double)stepgen_max_rate_hz();
     const double hz[MOTION_AXIS_COUNT] = {
-        2000000.0, 1999999.0, 1000000.0, 666667.0, 333331.0
+        c, c - 1.0, c / 2.0, (double)(stepgen_max_rate_hz() / 3u + 1u),
+        (double)(stepgen_max_rate_hz() / 6u - 1u)
     };
     return queue_constant(hz, seconds);
 }

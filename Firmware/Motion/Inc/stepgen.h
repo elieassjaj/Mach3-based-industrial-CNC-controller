@@ -21,14 +21,16 @@ bool stepgen_init(void);
  *
  * This is the one lever that trades capability for CPU. The refill cost is
  * proportional to the TICK rate, not to how fast the axes are actually
- * commanded to move: at a fixed 4 MHz tick the engine costs the same
- * whether an axis is running at 2 MHz or at 100 Hz. So a machine that
- * never needs 2 MHz should say so here and get the CPU back.
+ * commanded to move: at a fixed tick the engine costs the same whether an
+ * axis is running at the ceiling or at 100 Hz. So a machine that never
+ * needs the full ceiling should say so here and get the CPU back.
  *
- *     max rate    tick      refill cost (relative)
- *     2 MHz       4 MHz     1.00   <- the project ceiling
- *     1 MHz       2 MHz     0.50
- *     500 kHz     1 MHz     0.25
+ *     max rate    tick      refill cost (relative to the 1 MHz ceiling)
+ *     1 MHz       2 MHz     1.00   <- the STM32F407xx variant ceiling (ADR-017)
+ *     500 kHz     1 MHz     0.50
+ *     250 kHz     500 kHz   0.25
+ *
+ * (The original 2 MHz / 4 MHz project ceiling would be 2.00 on this scale.)
  *
  * Only exact integer dividers of the timer clock are accepted, so no
  * commanded feed rate ever carries a systematic divider error. Legal only
@@ -59,6 +61,26 @@ void stepgen_emergency_stop(void);
  */
 bool stepgen_clear_fault(void);
 
+/**
+ * Physical E-STOP release interlock.
+ *
+ * The engine owns the STEP/DIR pins, not the input pins, so it cannot see
+ * PE2. ADR-010 nonetheless requires that EMERGENCY_STOP only ever clear
+ * once the physical input has actually been released, so the safety
+ * subsystem (M3) hands the engine that question as a predicate and
+ * safety_input_init() registers it. Returning false blocks the clear.
+ *
+ * With no gate registered there is no physical interlock and a clear
+ * succeeds on the state machine alone - which is the host test suite's
+ * configuration, and is why the on-target self-test HV-40 checks that a
+ * gate really is registered on a real board.
+ */
+typedef bool (*stepgen_estop_gate_t)(void);
+void stepgen_set_estop_gate(stepgen_estop_gate_t gate);
+
+/** True if an E-STOP gate is registered. Used by the on-target self-test. */
+bool stepgen_has_estop_gate(void);
+
 /** Explicit E-STOP reset. Only legal once the physical input has released. */
 bool stepgen_clear_emergency_stop(void);
 
@@ -71,7 +93,8 @@ uint32_t stepgen_queue_free(void);
 void stepgen_get_status(stepgen_status_t *out);
 uint32_t stepgen_tick_hz(void);
 
-/** Convert a step rate in Hz to the Q32 increment. Saturates at 2 MHz. */
+/** Convert a step rate in Hz to the Q32 increment. Saturates at the
+ *  configured maximum step rate (stepgen_max_rate_hz()). */
 motion_rate_q32_t stepgen_rate_from_hz(double hz);
 
 /** Ring-boundary worker. Invoked by the port's DMA HT/TC interrupt. */

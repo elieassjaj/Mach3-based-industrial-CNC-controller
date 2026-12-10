@@ -100,6 +100,21 @@ This means a maximum nominal STEP period of:
 
 The 2 MHz figure is the project-level maximum target for reliable operation and must be treated as a hard performance requirement.
 
+> **Variant note — `STM32F407xx` firmware variant (owner decision, ADR-017).**
+> For this variant the per-axis STEP requirement is **1 MHz (1,000,000
+> steps/s)**, not 2 MHz, and the "at least 3 axes simultaneously" minimum
+> applies at 1 MHz. The reason is the STEP-DMA refill budget (HV-04 / RISK-1
+> in `Docs/PHASE1-STATUS.md`): at the 4 MHz tick the measured Debug refill
+> was 81.6 % of its deadline against a 50 % criterion, so the tick is halved
+> (2 MHz tick, 500 ns pulse, TIM8 ARR = 83) and the deadline doubles to
+> 256 µs / 43,008 cycles. `MOTION_STEP_RATE_MAX_HZ` is the single source of
+> truth and is tagged `DEVIATES §4.2 (variant)` in
+> `Firmware/Core/Inc/cnc_motion_config.h`. Everything in this section below
+> this note, and in the rest of this document, is the original requirement
+> and is kept unchanged as the record of it; read "2 MHz" as "the configured
+> ceiling" for this variant. Full reasoning, numbers and the alternatives
+> rejected: `Docs/FIRMWARE-ARCHITECTURE.md` ADR-017.
+
 ### Multi-Axis Requirement
 
 The motion engine must be designed so that:
@@ -300,8 +315,8 @@ All STEP signals are on `GPIOA`, so the implementation only needs to account for
 
 The STEP generator must support:
 
-- Maximum target STEP frequency: **2 MHz**
-- Minimum guaranteed capability: **3 axes simultaneously at 2 MHz**
+- Maximum target STEP frequency: **2 MHz** (1 MHz for the `STM32F407xx` variant — see the variant note in §4.2)
+- Minimum guaranteed capability: **3 axes simultaneously at 2 MHz** (at 1 MHz for the variant)
 - STEP active state: HIGH
 - Minimum practical STEP pulse width: greater than **100 ns**
 - DIR setup time requirement: **200 ns minimum**
@@ -1204,28 +1219,28 @@ it differs. Full reasoning is in `Docs/FIRMWARE-ARCHITECTURE.md` §41.
 
 | Item | As built | Status |
 |---|---|---|
-| Base tick | 4.000 MHz exactly, PSC = 0 | As decided (ADR-004) |
-| Timer | **TIM8** (APB2, 168 MHz, ARR = 41) | **DEVIATES from TIM2** — see ADR-012 |
+| Base tick | **2.000 MHz exactly** (500 ns), PSC = 0 — `STEPGEN_TICK_HZ = 2 × MOTION_STEP_RATE_MAX_HZ`; the original design was 4.000 MHz | **DEVIATES** for the `STM32F407xx` variant — ADR-017 (the tick rule of ADR-004 is kept; only the ceiling changed) |
+| Timer | **TIM8** (APB2, 168 MHz, ARR = **83**; was 41 at the 4 MHz tick) | **DEVIATES from TIM2** — see ADR-012; ARR per ADR-017 |
 | DMA | **DMA2 Stream 1, Channel 7 (`TIM8_UP`)** → `GPIOA->BSRR` | **DEVIATES from DMA1 Stream1** — RM0090 §2.1 / Fig 33 / §10.3.16: DMA1's peripheral port is not a bus-matrix master and cannot reach GPIO at all. ADR-012. Needs an owner decision and an `.ioc` change |
 | Stream config | memory→peripheral, 32/32-bit, MINC, PINC off, circular, HT+TC+TE+DME interrupts, very high priority, direct mode (FIFO off) | As decided (ADR-004) |
 | STEP pins | PA8..PA12, single port, one BSRR word per tick | As decided (ADR-005) |
-| STEP pulse width | exactly one tick = 250 ns | As decided; HV-10 measures |
+| STEP pulse width | exactly one tick = **500 ns** (250 ns at the original tick) | As decided; HV-10 measures |
 | Execution model | bare-metal, interrupt-driven | As decided (ADR-003) |
 | DIR generation | CPU-timed `GPIOD` writes, two-stage arm-at-fill / write-at-play, `g = 3` guard ticks | As decided (ADR-006) |
 | DIR armed-slot depth | one per axis; a second reversal **stalls the new segment** rather than overwriting the pending one | As decided (ADR-006). Implementing this exposed a defect in a first cut that overwrote instead of waiting, which silently ran the axis the wrong way; a regression test now covers it |
 | Interpolation | 32-bit DDA phase accumulator per axis, step domain, increment clamped to 2^31 | As decided (ADR-007) |
 | Position | `int64_t` step counts; `pos_planned` and `pos_output` tracked separately | As decided (ADR-009) |
-| STEP-DMA buffer depth N | **1024 ticks** (256 µs ring, 128 µs refill deadline, 4 KB, 7.8 kHz ISR, reversal latency 128–256 µs) | ADR-008 left this **OPEN**; 1024 is a documented default, not a decision. HV-04 informs the final value |
+| STEP-DMA buffer depth N | **1024 ticks** (512 µs ring, 256 µs refill deadline = 43,008 cycles, 4 KB, 3.9 kHz ISR, reversal latency 256–512 µs; at the original 4 MHz tick: 256 µs / 128 µs / 7.8 kHz / 128–256 µs) | ADR-008 left this **OPEN**; 1024 is a documented default, not a decision. HV-04 informs the final value |
 | Motion command buffer | 64 segment slots, lock-free SPSC, push refused when full (backpressure, never overwrite) | As decided (ADR-008). The ≥128 ms target depends on the Phase 3 slice duration and cannot be fixed yet |
 | Underflow | hard integrity fault + stop + `EN` deasserted; never a stale replay | As decided (ADR-008/ADR-010) |
 | Starvation / comm pause | position held, STEP stops, **`EN` stays asserted** | As decided (ADR-010, owner-confirmed) |
 | State model | `SAFE_IDLE → READY ⇄ RUNNING`, `FAULT`, latching `EMERGENCY_STOP`; recovery always explicit; a fault-clear can never clear an E-stop | As decided (ADR-010) |
 | Interrupt priorities | E-STOP 0, other inputs 1, STEP-DMA 2, Ethernet 5 | As decided (ADR-004); vector is `DMA2_Stream1_IRQn` per ADR-012 |
 | Ring memory | SRAM2 (`.stepgen_ram`, NOLOAD), separate bus-matrix slave from the SRAM1 Ethernet will use | New; ADR-002's isolation intent made concrete. HV-03 verifies placement |
-| Maximum measured STEP rate | TBD — not tested on hardware | HV-10 |
+| Maximum measured STEP rate | TBD — not tested on hardware (specified: 1 MHz for the `STM32F407xx` variant) | HV-10 |
 | Maximum measured simultaneous axis rate | TBD — not tested on hardware | HV-11 (the §30 requirement) |
 | Measured jitter | TBD — §20 leaves the limit TBD; HV-11 should measure it and set it | HV-11 |
-| Measured CPU load | TBD. Estimated ~25 Cortex-M4 cycles/tick ≈ 60% duty at the 4 MHz tick, from generated-code inspection. **Above the 50% target; the main open risk** | HV-04, RISK-1 |
+| Measured CPU load | **TBD on the new configuration.** The only measurement so far was taken at the 4 MHz tick (Debug, `-Og`: 17,555 cycles = 81.6 % of that tick's 21,504-cycle deadline; **FAIL** of the 50 % criterion — now obsolete, see HV-04). At the 2 MHz tick the same refill is 40.8 % of the 43,008-cycle deadline; with the single-asm `emit_run` it is **estimated** at 22–24 % (model, not measurement). The ≤ 50 % criterion is not claimed until HV-04 is re-run on the board | HV-04, RISK-1 |
 | Ethernet stress result | TBD — requires Phase 2 | HV-15 |
 
 This information should be updated after implementation and validation.
