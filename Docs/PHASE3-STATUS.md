@@ -137,7 +137,7 @@ Every case from the brief, and what the firmware does:
 | Burst / queue full | Whole block refused, `queue_free` reported, host retries same `block_seq` |
 | Comm timeout | Latched after 200 ms of silence *while motion is active*; controlled stop |
 | Motion before drives are enabled | Refused with `WRONG_STATE` before anything is enqueued |
-| Rate above 2 MHz | Block refused — **never clamped** |
+| Rate above the configured ceiling (2 MHz originally; 1 MHz for the `STM32F407xx` variant, ADR-017) | Block refused — **never clamped** |
 | Slice that does not convert exactly | Block refused |
 
 **ADR-010 is preserved, not extended.** No new state model was invented.

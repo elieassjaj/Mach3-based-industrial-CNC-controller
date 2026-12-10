@@ -48,6 +48,8 @@ The central architectural rule is:
 | Spindle | Hardware PWM, 10 kHz target |
 | Relay | 1 × digital output |
 | Status | Run LED + Error LED |
+
+> **Part number.** The firmware targets the **STM32F407VET6** (512 KB flash, 192 KB RAM, LQFP100). It has the same RAM, peripherals and pinout as the STM32F407VGT6 (1 MB flash) that several older documents (`Docs/PINOUT.md`, `Docs/ETHERNET.md`, the `STM32_DOCs/` references) still name; those documents describe the common F407 family and apply unchanged, except that the flash is 512 KB. `[HW-CONFIRMED]` statements about a specific board in those documents are not re-labelled.
 | ADC | Not used |
 | DAC | Not used |
 | Firmware IDE | STM32CubeIDE |
@@ -206,7 +208,7 @@ Mach3-based-industrial-CNC-controller/
 │   ├── Core/
 │   │   ├── Inc/                    main.h, gpio.h, dma.h, tim.h, HAL/IT headers
 │   │   ├── Src/                    main.c, gpio.c, dma.c, tim.c, stm32f4xx_it.c, ...
-│   │   └── Startup/                startup_stm32f407vgtx.s
+│   │   └── Startup/                startup_stm32f407vetx.s
 │   ├── Drivers/
 │   │   ├── CMSIS/
 │   │   └── STM32F4xx_HAL_Driver/

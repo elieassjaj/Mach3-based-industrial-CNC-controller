@@ -106,7 +106,7 @@ These live in a **4096-entry ring buffer**, `MainPlanner->Movements[4096]`, with
 
 - **Network update rate.** `Docs/ETHERNET.md` §7 carried "1 kHz" as an unconfirmed initial target. A real Mach3 Ethernet device runs its motion transport at **~50 Hz with ~128 ms of motion buffered on the device**. Deep buffering plus a modest packet rate is the established pattern; a 1 kHz packet rate is not a requirement. The figure in §7 should be treated as superseded by this evidence rather than as a target.
 - **Buffer depth.** ≈128 ms of motion on the device is a concrete, evidence-backed starting point for `Docs/MOTION-ENGINE.md` §16, and is what makes the system tolerant of Windows scheduling jitter and occasional packet loss.
-- **Representation.** Per-axis signed velocity per fixed time slice, with fractional carry, is a proven encoding that maps cleanly onto a DDA running at our 4 MHz base tick (ADR-004).
+- **Representation.** Per-axis signed velocity per fixed time slice, with fractional carry, is a proven encoding that maps cleanly onto a DDA running at our base tick (ADR-004; 4 MHz originally, 2 MHz for the `STM32F407xx` variant, ADR-017).
 - **Feedback.** The device must return at least an input bitfield and buffer occupancy; E-stop and limit reaction is partly host-side, driven from that bitfield.
 
 ---

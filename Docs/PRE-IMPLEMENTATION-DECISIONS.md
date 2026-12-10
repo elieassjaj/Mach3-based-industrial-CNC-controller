@@ -1,5 +1,11 @@
 # CNC5AX-ETH — Pre-Implementation Decision List
 
+> **Variant note (ADR-017).** The numeric values in this record (4 MHz tick,
+> 250 ns guard/pulse, 2 MHz ceiling) are the original frozen decisions. For
+> the `STM32F407xx` firmware variant the ceiling is 1 MHz and the tick
+> 2 MHz / 500 ns; see `Docs/FIRMWARE-ARCHITECTURE.md` ADR-017. The text below
+> is kept unchanged as the record of what was decided at the time.
+
 This document is the scannable companion to the full ADRs it references. It exists to answer, for each of the eight items `Docs/FIRMWARE-IMPLEMENTATION-PLAN.md` §4 identified as needing a decision before coding starts (items 1–8 below), and for later hardening confirmations that came out of the Phase 1 STEP-DMA correction (items 10–11 below, out of ADR-012): what the documented requirement is, what was actually undecided, which firmware modules depend on it, what default (if any) is now adopted, and — where the repository genuinely does not contain enough information to decide — that it is marked for the project owner rather than guessed.
 
 Full reasoning, alternatives considered, and risk notes for every resolved item live in `Docs/FIRMWARE-ARCHITECTURE.md` §41, ADR-006 through ADR-013. This document does not repeat that reasoning; it summarizes the outcome.

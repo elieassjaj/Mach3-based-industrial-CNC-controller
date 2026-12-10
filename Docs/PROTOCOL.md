@@ -354,7 +354,7 @@ instead, for two reasons: the host would otherwise have to know the
 device's step scaling to encode a packet at all, and `int16` caps a slice
 at well under one full step of headroom once the scale is fixed. `int32`
 at 1/65536 step allows ±32767 steps per slice, which is more than the 2 MHz
-ceiling can emit in any legal slice.
+ceiling (1 MHz for the `STM32F407xx` variant, ADR-017; 2 MHz originally) can emit in any legal slice.
 
 The firmware converts each record into one `motion_segment_t`
 (`Firmware/Motion/Inc/motion_types.h`) — the existing Phase 1 type, unchanged:
@@ -371,8 +371,9 @@ Both conversions are checked, not assumed:
   error on every feed, which is the same reason
   `stepgen_configure_max_rate()` accepts only exact dividers. Inexact →
   reject with `SLICE_NOT_EXACT`.
-- `|rate_q32[i]|` must not exceed `STEPGEN_RATE_MAX_Q32` (2³¹, the 2 MHz
-  ceiling). Over → reject with `RATE_TOO_HIGH`. **The device never clamps
+- `|rate_q32[i]|` must not exceed `STEPGEN_RATE_MAX_Q32` (2³¹, the configured
+  STEP-rate ceiling: 1 MHz for the `STM32F407xx` variant, 2 MHz originally; the
+  value is reported in `INFO.max_step_rate_hz`). Over → reject with `RATE_TOO_HIGH`. **The device never clamps
   a rate**: silently capping one axis of a coordinated move turns a
   straight line into a curve.
 
@@ -503,7 +504,7 @@ absent rather than publishing zeroes as if they were readings.
 `0` none, `1` queue full, `2` sequence gap, `3` stale/duplicate,
 `4` bad parameter, `5` not implemented, `6` wrong state (engine state, or
 motion refused while `SEQ_GAP`/`COMM_TIMEOUT` is latched),
-`7` rate above the 2 MHz ceiling, `8` slice does not convert exactly.
+`7` rate above the configured ceiling (1 MHz for the `STM32F407xx` variant, ADR-017), `8` slice does not convert exactly.
 
 ---
 

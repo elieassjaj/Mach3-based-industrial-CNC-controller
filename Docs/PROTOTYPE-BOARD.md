@@ -215,16 +215,17 @@ pin holds the driver in reset or sleep. On Pololu-style A4988 carriers
 
 ### PR-4 — The STEP pulse is shorter than the driver can see ❌ high
 
-The motion engine emits a one-tick pulse: 250 ns at the default 4 MHz
-tick, sized for the 2 MHz industrial requirement. StepStick drivers need a
-much wider pulse:
+The motion engine emits a one-tick pulse: 500 ns at the default 2 MHz
+tick of the `STM32F407xx` variant (ADR-017; it was 250 ns at the original
+4 MHz tick, sized for the 2 MHz industrial requirement). StepStick drivers
+need a much wider pulse:
 
 | Driver | Minimum STEP high / low | Maximum step rate |
 |---|---|---|
 | A4988 | 1 µs / 1 µs | — |
 | DRV8825 | 1.9 µs / 1.9 µs | 250 kHz |
 
-A 250 ns pulse will be missed or will count unreliably. **No hardware
+A 500 ns pulse (still more so 250 ns) will be missed or will count unreliably. **No hardware
 change is needed.** The engine already has the lever:
 
 ```c
@@ -237,7 +238,7 @@ A 400 kHz tick is an exact divider of the 168 MHz timer clock (420).
 7.5 µs, far above either driver's setup and hold time. The refill cost also
 drops tenfold.
 
-This means the 2 MHz tests (HV-10 to HV-12) are **scope tests at the MCU
+This means the full-rate tests (HV-10 to HV-12, 1 MHz for this variant) are **scope tests at the MCU
 pins with the driver removed**, at the default tick. The driver socket is
 for functional motor tests only.
 
@@ -373,7 +374,7 @@ From the module's own schematic and netlist:
 | 5 | Nothing for the LEDs, **once the schematic is fixed** | PR-6 |
 
 Items 1–3 are prototype build settings. They must not leak into the
-product build: the final board keeps the 2 MHz ceiling and its own `EN`
+product build: the final board keeps the default ceiling (1 MHz, ADR-017) and its own `EN`
 polarity.
 
 ### 6.1 Which validation tests this board can run
@@ -381,7 +382,7 @@ polarity.
 | Test | On the prototype |
 |---|---|
 | HV-00 – HV-05 (motion self-tests) | Yes |
-| HV-10 – HV-14 (STEP/DIR waveform, 2 MHz) | Yes, **scope at the MCU pins, driver removed, default tick** |
+| HV-10 – HV-14 (STEP/DIR waveform, 1 MHz) | Yes, **scope at the MCU pins, driver removed, default tick** |
 | HV-15, HV-36 (timing under Ethernet load) | Yes |
 | HV-18, HV-40 – HV-45 (E-STOP, inputs) | Yes, using `PE2`, `PE3`, `PE4` only |
 | HV-20 (PHY reset) | **No.** It passes but measures nothing (§5) |

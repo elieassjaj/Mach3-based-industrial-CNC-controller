@@ -1877,7 +1877,7 @@ Verified against the current Phase 1 firmware: `DMARxDscrTab`,
 `DMATxDscrTab`, and the `lwIP` `RX_POOL` pool
 (`Firmware/LWIP/Target/ethernetif.c`) are plain static/global declarations
 with no section attribute, so they land in the linker's default `RAM`
-region, which `STM32F407VGTX_FLASH.ld` defines as exactly SRAM1
+region, which `STM32F407VGTX_FLASH.ld` (now `STM32F407VETX_FLASH.ld`) defines as exactly SRAM1
 (`ORIGIN = 0x20000000, LENGTH = 112K`) — SRAM2 and CCMRAM are separate,
 explicitly-carved-out regions that no Ethernet/`lwIP` code references
 anywhere in the repository today. The rule holds by construction, not

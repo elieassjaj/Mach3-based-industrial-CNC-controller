@@ -1,5 +1,11 @@
 # CNC5AX-ETH — Firmware Implementation Plan
 
+> **Variant note (ADR-017).** The numeric values in this record (4 MHz tick,
+> 250 ns guard/pulse, 2 MHz ceiling) are the original frozen decisions. For
+> the `STM32F407xx` firmware variant the ceiling is 1 MHz and the tick
+> 2 MHz / 500 ns; see `Docs/FIRMWARE-ARCHITECTURE.md` ADR-017. The text below
+> is kept unchanged as the record of what was decided at the time.
+
 ## 1. Purpose and status
 
 This document is a planning pass, not an implementation. It answers, strictly from what the repository already establishes:

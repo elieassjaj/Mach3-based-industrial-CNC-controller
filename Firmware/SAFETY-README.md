@@ -130,7 +130,7 @@ pending bits and dispatch callbacks behind this module's back.
   this build; HV-42 catches a line stuck low before it becomes "the machine
   will not start".
 - Confirm on a scope that pressing E-STOP drops STEP and `EN` while five
-  axes run at 2 MHz and the link is flooded — that independence is the
+  axes run at the STEP-rate ceiling (1 MHz) and the link is flooded — that independence is the
   whole claim, and it is HV-18. It has not been run.
 - Check `safety_input_get_status().chattering` after exercising the
   machine's switches. These vectors pre-empt the STEP ring refill, so a

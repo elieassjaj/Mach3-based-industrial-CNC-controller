@@ -191,7 +191,7 @@ simulate being wrong about it.
 | RISK-4a | The 3 ms and 50 ms windows are defaults, not measurements | Open — HV-45 |
 | RISK-4b | The debounce runs on the 1 ms `HAL_GetTick()` tick, so the real window is [T, T+1] ms | Accepted at 3 ms; would not be at 1 ms |
 | RISK-4c | `s.estop_asserted` is written by both the ISR and the release timer. The clear re-reads the pin to close the window rather than masking EXTI2 | Accepted — a briefly deaf E-STOP line is the worse trade. Residual window is one port read |
-| RISK-4d | Input vectors sit **above** the STEP refill (ADR-004), so a chattering contact spends time that comes out of the 128 µs refill deadline | Mitigated by reporting; bounded by HV-43 + HV-04, neither run |
+| RISK-4d | Input vectors sit **above** the STEP refill (ADR-004), so a chattering contact spends time that comes out of the refill deadline (128 µs at the original 4 MHz tick, 256 µs at the 2 MHz tick of ADR-017) | Mitigated by reporting; bounded by HV-43 + HV-04, neither run |
 | RISK-4e | The whole subsystem is unverified on hardware | Open — HV-18, HV-40..HV-45 |
 | RISK-4f | Probing has no capture path. A 50 Hz status word is not a probe hit | Open, and deliberately not faked — `Docs/PROTOCOL.md` §10 |
 

@@ -7,6 +7,16 @@ implemented against the frozen decisions in
 **Out of scope:** Ethernet/LwIP (Phase 2), UDP protocol (Phase 3), Mach3
 plugin (Phase 4), integration (Phase 5).
 
+> **Update, 2026-12 — `STM32F407xx` variant (ADR-017).** After the first
+> on-target HV-04 reading (RISK-1 below) the owner decided: per-axis STEP
+> requirement **1 MHz** (was 2 MHz), base tick **2 MHz / 500 ns** (TIM8
+> ARR = 83), target part **STM32F407VET6** (512 KB flash), `emit_run()` as a
+> single inline-asm block on Cortex-M4. This document is a Phase 1 record;
+> its numbers are the 2 MHz / 4 MHz originals unless this note or the text
+> says otherwise. RISK-1 has been rewritten for the new configuration; the
+> original analysis is kept in it as history. Nothing here has been
+> re-measured on hardware.
+
 ---
 
 ## 1. Summary
@@ -17,7 +27,7 @@ plugin (Phase 4), integration (Phase 5).
 | STM32F407 hardware port | Implemented, cross-compiles clean for Cortex-M4F |
 | On-target self-tests | Implemented, **NOT RUN** (no hardware in this environment) |
 | Waveform validation plan | `Docs/HARDWARE-VALIDATION.md`, **NOT RUN** |
-| 2 MHz / 3-axis compliance | **NOT CLAIMED** — requires HV-11 on real hardware |
+| 1 MHz / 3-axis compliance (variant; 2 MHz originally) | **NOT CLAIMED** — requires HV-11 on real hardware |
 | Documentation sync | ADR-012 added; MOTION-ENGINE.md §33 updated |
 | Full firmware build | **Links clean** — 84 KB flash (8.2%), SRAM1 36.7%, SRAM2 25% |
 | ADR-012 (TIM2/DMA1 → TIM8/DMA2) | **RESOLVED** — `.ioc` updated by the project owner and verified; no blocking issues remain |
@@ -88,7 +98,7 @@ NVIC.DMA2_Stream1_IRQn=true:2:0:...              <- preempt 2, per ADR-004
 ```
 
 All TIM2 references are gone, and TIM8's own global interrupt is correctly
-left disabled (ADR-004 forbids it: at the 4 MHz tick it would fire four
+left disabled (ADR-004 forbids it: at the original 4 MHz tick it would fire four
 million times a second).
 
 **Independent corroboration.** CubeMX's own generated code assigns
@@ -154,9 +164,9 @@ firmware links.
 |---|---|
 | Interrupt vector | `DMA2_Stream1_IRQHandler` stays owned by the generated `stm32f4xx_it.c`; its `USER CODE BEGIN 0` block calls `stepgen_dma_isr()` and returns. The port's handler was renamed from the vector name to avoid a duplicate-symbol clash on every regeneration |
 | HAL bypass | That `return` also skips `HAL_DMA_IRQHandler(&hdma_tim8_up)`. The stream is configured at register level, not through the HAL handle, so letting HAL service it would clear transfer flags and fire callbacks behind the engine's back. Verified in the linked image: the vector is `push / bl stepgen_dma_isr / pop` and never reaches the HAL call |
-| Linker script | `STM32F407VGTX_FLASH.ld` now splits `RAM` into SRAM1 (112 K) + `SRAM2` (16 K) and adds the `.stepgen_ram (NOLOAD)` section |
+| Linker script | `STM32F407VGTX_FLASH.ld` (now `STM32F407VETX_FLASH.ld`, 512 K flash, ADR-017) splits `RAM` into SRAM1 (112 K) + `SRAM2` (16 K) and adds the `.stepgen_ram (NOLOAD)` section. **Hand-maintained: CubeMX regeneration would overwrite it** (it names the script after the device) — see the warning in the file |
 | `main.c` | `stepgen_init()` runs after `MX_TIM8_Init()` in `USER CODE BEGIN 2`, leaving the engine in `SAFE_IDLE` with the drives disabled. **Nothing moves at boot** — starting motion is the Phase 3 host protocol's job. An optional boot self-test sits behind `CNC_RUN_SELFTEST_AT_BOOT` (default off) |
-| TIM8 period | `.ioc` and `tim.c` corrected to `41` (see §2) |
+| TIM8 period | `.ioc` and `tim.c` corrected to `41` (see §2); **now `83` for the 2 MHz tick, ADR-017** |
 
 **Everything lives in `USER CODE` blocks**, so regenerating from CubeMX
 does not undo any of it. The `Motion/` and `Platform/` trees sit outside
@@ -172,6 +182,10 @@ Memory region      Used Size   Region Size   %age Used
         FLASH:       86152 B          1 MB       8.22%
 ```
 
+*(As recorded at Phase 1 on the VGT6 / 1 MB. On the STM32F407VET6 with the
+`STM32F407xx` variant, `make firmware` reports text + data = 64 140 B =
+12.2 % of 512 KB at `-O2`; `.stepgen_ram` is still at `0x2001C000`.)*
+
 `__stepgen_ram_start__ = 0x2001C000`, `__stepgen_ram_end__ = 0x2001D000` —
 the ring is in SRAM2, so the HV-03 placement check already passes
 statically. Plenty of headroom in both regions for Phases 2-4.
@@ -182,13 +196,13 @@ statically. Plenty of headroom in both regions for Phases 2-4.
 
 Reproduce with `cd Firmware && make test && make bench && make arm`.
 
-### Host verification — 1150 checks, 0 failures
+### Host verification — 1150 checks, 0 failures (Phase 1 record; the current suite is 1164 motion checks, ceiling-relative, plus `make test-2mhz` and `make test-arm` — see ADR-017)
 
 ```
   2 MHz on X: one-tick pulse, one-tick gap, exact count   ok
   5 axes @ 2 MHz, single GPIOA word, zero skew            ok
   DDA long-run accuracy across mixed axis rates           ok
-  DIR setup/hold >= 200 ns around a 2 MHz reversal        ok   hold=12500 ns setup=750 ns
+  DIR setup/hold >= 200 ns around a 2 MHz reversal        ok   hold=12500 ns setup=750 ns   (at the 4 MHz tick; 25000 / 1500 ns at the 2 MHz tick)
   every reversal in a 200-segment run honours the guard   ok   200 reversals checked
   reversals faster than a buffer period stall, never drop ok   732 edges, 0 guard violations
   starvation holds position with drives still enabled     ok
@@ -266,9 +280,9 @@ Recorded because both were silent-wrong-motion bugs, not build errors.
 | # | Assumption | Basis | How to confirm |
 |---|---|---|---|
 | A-1 | APB2 timer clock = 168 MHz | `RCC.APB2TimFreq_Value` in `CNC5AX-ETH.ioc` | Already consistent with the project's own clock tree; HV-02 detects a mismatch |
-| A-2 | Base tick = 4 MHz | ADR-004 | — |
+| A-2 | Base tick = 4 MHz (**2 MHz for the `STM32F407xx` variant, ADR-017**) | ADR-004; ADR-017 | HV-02 |
 | A-3 | DIR guard `g = 3` ticks | ADR-006 | HV-14 |
-| A-4 | Ring `N` = 1024 ticks | **ADR-008 leaves this open.** 1024 gives 256 µs ring, 128 µs deadline, 4 KB, 7.8 kHz ISR, 128–256 µs reversal latency | HV-04; smaller `N` cuts reversal latency but raises the ISR rate |
+| A-4 | Ring `N` = 1024 ticks | **ADR-008 leaves this open.** 1024 gives 256 µs ring, 128 µs deadline, 4 KB, 7.8 kHz ISR, 128–256 µs reversal latency at the 4 MHz tick; **512 µs ring, 256 µs deadline (43 008 cycles), 3.9 kHz ISR, 256–512 µs reversal latency at the 2 MHz tick of ADR-017** | HV-04; smaller `N` cuts reversal latency but raises the ISR rate |
 | A-5 | Ethernet buffers will live in SRAM1 | Required for the SRAM2 bus isolation to mean anything | **Phase 2 must honour this** |
 | A-6 | `EN` (PD15) polarity | Originally active HIGH; superseded: owner's drivers are active LOW, default now `CNC_EN_ACTIVE_HIGH` = 0 | Resolved |
 | A-7 | Positive axis motion ⇒ DIR HIGH | §25 forbids assuming it, so it is a per-axis runtime parameter with this default | Machine configuration; likely settled with the plugin in Phase 4 |
@@ -278,7 +292,63 @@ Recorded because both were silent-wrong-motion bugs, not build errors.
 
 ## 7. Risks
 
-### RISK-1 — Refill CPU cost at the 2 MHz ceiling
+### RISK-1 — Refill CPU cost (STEP-DMA refill budget)
+
+**Status: OPEN — mitigated by design changes, NOT yet measured on the new
+configuration.**
+
+*What happened.* The original analysis (kept below) estimated ~60-70 % duty
+at the 2 MHz ceiling / 4 MHz tick and expected HV-04 to fail the 50 %
+criterion. The first on-target reading (HV-04, Debug builds, 5 axes at the
+ceiling, reported 2026-11-12) confirmed the direction: `fill_cycles_max` =
+**17 555 cycles at `-Og`** (81.6 % of the then 21 504-cycle half-ring
+deadline) and **21 029 at `-O0`** (97.8 %) — a FAIL, with almost no margin
+to an underrun at `-O0`. That result is **obsolete for the current
+configuration** (see below) and kept as history and as a calibration point.
+
+*What was decided (ADR-017, owner).*
+
+1. **Ceiling 2 MHz → 1 MHz, tick 4 MHz → 2 MHz.** The same refill now has
+   256 µs = **43 008 cycles**; the pass criterion is `fill_cycles_max` <
+   21 504. The measured `-Og` figure alone is 40.8 % of the new deadline.
+2. **`emit_run()` is a single inline-asm block on Cortex-M4** (all five
+   axes + loop control in one statement, two ticks per iteration), with the
+   C loop kept as the reference and fallback. This is the first mitigation
+   the original analysis listed ("hand-written inner loop"), written now
+   because the gain is clear and — unlike the C loop — it does not depend on
+   the optimisation level: at CubeIDE Release (`-Os`) the C loop spills two
+   values (31 instructions per tick) while the asm loop is 14 per tick at
+   every level. It is covered by `make test-arm`, which runs the real
+   engine on a Cortex-M4 model and compares it bit for bit with the C loop
+   (36 000 half-refills per level, 0 mismatches).
+3. **No CCM execution.** On the F407 the CCM RAM is D-bus data only (no
+   instruction fetch, no DMA), so it cannot hold the refill code; the idea
+   is closed, not deferred.
+
+*Estimates for the current configuration — NOT measurements.* From a
+Cortex-M4 timing model driven by a `qemu-arm` trace of the real code,
+calibrated on the data point above (model 17 652 vs measured 17 555
+cycles at `-Og`, +0.6 %; at `-O0` the model is 5 % low):
+
+| Build of `emit_run` | Cycles per half (5 axes) | % of 43 008 |
+|---|---|---|
+| C loop, `-Og` / `-O2` | ≈ 17.7 k | ≈ 41 % |
+| C loop, `-Os` (Release) | ≈ 19.7 k | ≈ 46 % |
+| **Single-asm block (any level)** | **≈ 9.4–10.5 k** | **≈ 22–24 %** |
+
+Non-loop overhead is ≈ 1.3 k cycles (≈ 3 % of the deadline) and is not
+worth optimising. A separate `.S` function would save a further ≈ 5 % of
+the loop (estimate) and was rejected as not worth an ABI seam. All of the
+above passes the 50 % criterion **on paper**; that is not a measurement,
+and nothing may claim it until HV-04 is re-run at both Debug (`-Og`) and
+Release (`-Os`). **HV-04 decides.** If the measured value is more than
+~10 % off the estimate, the model is wrong and the estimate must not be
+quoted.
+
+*Cost of the decision.* Reversal latency doubles (256–512 µs), STEP pulse is
+500 ns instead of 250 ns, and the requirement is 1 MHz per axis.
+
+#### Original analysis (2 MHz ceiling / 4 MHz tick) — kept as history
 
 Reading the generated Cortex-M4 code in the linked firmware, the emission
 loop is about **29 instructions per base tick**, fully register-resident
@@ -333,7 +403,8 @@ cycles/tick at `-O2`). The current form removes the read-modify-write, the
 blanking pass, and all per-tick bookkeeping — step counts and last-step
 ticks are computed in closed form after each run.
 
-Further mitigations if HV-04 still fails at a genuinely required 2 MHz:
+Further mitigations that were listed if HV-04 failed at a genuinely required 2 MHz
+(mitigation 1 has since been implemented, see above):
 
 1. **Hand-written inner loop.** GCC emits `ITE CS / MOVCS / MOVCC` plus an
    `ADD LSL#1` per axis where `ADCS b, b, b` alone would do — five
@@ -382,7 +453,8 @@ Per the instruction not to resolve contradictions silently:
 
 2. **ADR-004 assumes a 84 MHz TIM2 clock; ADR-012 moves to a 168 MHz TIM8
    clock.** Both give exactly 4 MHz (ARR 20 vs 41). No requirement changes;
-   noted so the two ARR values are not read as a contradiction.
+   noted so the two ARR values are not read as a contradiction. (ADR-017
+   later halves the tick: TIM8 ARR = 83.)
 
 3. **`Docs/MOTION-ENGINE.md` §31 references files that do not exist** —
    `SYSTEM_ARCHITECTURE.md` (actual: `SYSTEM-ARCHITECTURE.md`),
@@ -392,7 +464,7 @@ Per the instruction not to resolve contradictions silently:
 
 4. **§5 says pulse width "is not a primary system-level constraint" while
    §30's acceptance table lists "> 100 ns preferred".** Treated as a hard
-   floor; 250 ns delivered, 2.5×.
+   floor; 250 ns delivered, 2.5× (500 ns, 5×, at the 2 MHz tick of ADR-017).
 
 5. **§19 requires low CPU use; §4.2 requires 2 MHz on 3+ axes.** In
    genuine tension on this MCU at this tick rate. That tension is RISK-1,
@@ -424,13 +496,13 @@ Per the instruction not to resolve contradictions silently:
 | Engine implemented per the frozen ADRs, modular, network-independent | Done |
 | Builds clean for host and Cortex-M4F | Done |
 | Host verification of waveform, rates, DIR timing, fault paths, state model | Done — 1150 checks |
-| Hardware validation path for multi-axis STEP, 2 MHz, DIR timing, DMA/BSRR, Ethernet isolation | Done — `Docs/HARDWARE-VALIDATION.md` + on-target self-tests |
+| Hardware validation path for multi-axis STEP, ceiling rate, DIR timing, DMA/BSRR, Ethernet isolation | Done — `Docs/HARDWARE-VALIDATION.md` + on-target self-tests |
 | Documentation synchronised with implementation | Done — ADR-012, §33 |
 | Assumptions, blockers, risks reported | Done — this document |
 | Frozen DMA path contradiction resolved | Done — ADR-012 accepted, `.ioc` updated and verified (§2) |
 | Integrated into the CubeIDE project, full firmware links | Done (§3b) |
-| **2 MHz / 3-axis behaviour measured on hardware** | **NOT DONE — HV-11 is the gate** |
-| **CPU headroom measured** | **NOT DONE — HV-04; see RISK-1** |
+| **1 MHz / 3-axis behaviour (variant; 2 MHz originally) measured on hardware** | **NOT DONE — HV-11 is the gate** |
+| **CPU headroom measured** | **NOT DONE on the current configuration — HV-04; see RISK-1.** One earlier measurement at the 4 MHz tick (FAIL) is obsolete |
 
 Phase 1 is complete as an implementation and verification-infrastructure
 deliverable, and is now integrated into the CubeIDE project: the full
@@ -438,8 +510,9 @@ firmware compiles and links, with the STEP ring verified in SRAM2 and the
 DMA vector verified to reach the engine.
 
 It is **not** complete as a compliance claim, and per
-`Docs/MOTION-ENGINE.md` Rule 8 must not be reported as one — the 2 MHz
-three-axis requirement is demonstrated only in host simulation. Closing
+`Docs/MOTION-ENGINE.md` Rule 8 must not be reported as one — the three-axis
+STEP-rate requirement (1 MHz for the `STM32F407xx` variant, 2 MHz originally)
+is demonstrated only in host simulation. Closing
 that gap needs the board: flash the image, run
 `stepgen_selftest_run_all()` (HV-00..HV-05), then work through the HV-1x
 waveform tests.
