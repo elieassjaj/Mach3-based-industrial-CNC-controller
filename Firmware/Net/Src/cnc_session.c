@@ -137,7 +137,8 @@ static motion_rate_q32_t steps_to_rate(int32_t steps_q16, uint32_t ticks)
 }
 
 /**
- * Cheap pre-check that a record cannot exceed the 2 MHz ceiling, done
+ * Cheap pre-check that a record cannot exceed the configured STEP-rate
+ * ceiling, done
  * without dividing.
  *
  *      |round(steps << 16 / ticks)| <= 2^31   <=>   |steps| <= 32768 * ticks

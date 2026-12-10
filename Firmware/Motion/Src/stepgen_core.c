@@ -69,7 +69,7 @@ bool stepgen_core_validate_segment(const motion_segment_t *seg)
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         const motion_rate_q32_t r = seg->rate[a];
         if (r > STEPGEN_RATE_MAX_Q32 || r < -STEPGEN_RATE_MAX_Q32) {
-            return false;       /* would exceed 2 MHz / break the 1-tick gap */
+            return false;       /* above the ceiling / breaks the 1-tick gap */
         }
     }
     return true;
@@ -334,7 +334,8 @@ static seg_result_t next_segment(stepgen_core_t *c, uint32_t at_tick)
 /* One pass builds the GPIOA word for each tick in registers and stores it  */
 /* once. An earlier per-axis formulation that OR-ed into a pre-blanked      */
 /* buffer compiled to roughly 8 Cortex-M4 cycles per axis per tick - about  */
-/* 95% of a 168 MHz core at the 4 MHz tick, which fails the CPU-headroom    */
+/* 95% of a 168 MHz core at the original 4 MHz tick, which fails the CPU-  */
+/* headroom                                                                 */
 /* requirement of Docs/MOTION-ENGINE.md §19. This form removes the          */
 /* read-modify-write, the blanking pass, and all per-tick bookkeeping.      */
 /*                                                                          */

@@ -52,7 +52,7 @@ static void gpio_make_output(GPIO_TypeDef *port, uint32_t mask)
         const uint32_t sh = pin * 2u;
         port->MODER   = (port->MODER   & ~(3u << sh)) | (1u << sh);  /* output */
         port->OTYPER &= ~(1u << pin);                                /* PP     */
-        /* Very high speed: a 250 ns pulse must still present a clean edge
+        /* Very high speed: a 500 ns pulse must still present a clean edge
          * into the driver input. Matches the .ioc's GPIO_SPEED_FREQ_VERY_HIGH. */
         port->OSPEEDR = (port->OSPEEDR & ~(3u << sh)) | (3u << sh);
         port->PUPDR  &= ~(3u << sh);

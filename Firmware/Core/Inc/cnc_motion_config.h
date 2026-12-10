@@ -22,20 +22,34 @@
 #define MOTION_AXIS_B               4u
 
 /* --------------------------------------------------- STEP/DIR limits ---- */
-#define MOTION_STEP_RATE_MAX_HZ     2000000u            /* FIXED §4.2       */
+/* DEVIATES §4.2 (variant): Docs/MOTION-ENGINE.md §4.2 fixes the per-axis STEP
+ * ceiling at 2 MHz. This firmware variant (STM32F407xx branch, STM32F407VET6
+ * target) is specified at 1 MHz per axis - an owner decision recorded in
+ * ADR-017. The reason is the STEP-DMA refill budget: HV-04 measured a Debug
+ * refill of 17,555 cycles against a 21,504-cycle (50% of deadline) criterion
+ * at the 4 MHz tick, so the tick is halved. The tick is derived from this
+ * value (tick = 2 x ceiling), so this is the ONE number that sets the
+ * timebase. Override with -DMOTION_STEP_RATE_MAX_HZ=2000000u (see
+ * `make test-2mhz`) to rebuild the host suite at the original ceiling; the
+ * firmware image must not be built that way without revisiting ADR-017.   */
+#ifndef MOTION_STEP_RATE_MAX_HZ
+#define MOTION_STEP_RATE_MAX_HZ     1000000u            /* DEVIATES §4.2    */
+#endif
 #define MOTION_STEP_WIDTH_MIN_NS    100u                /* FIXED §5         */
 #define MOTION_DIR_SETUP_MIN_NS     200u                /* FIXED §7         */
 #define MOTION_DIR_HOLD_MIN_NS      200u                /* FIXED §7         */
 
 /* ------------------------------------------------------------ timebase -- */
-/* ADR-004: 4 MHz base tick / 250 ns. Each STEP period is built from a SET
- * tick and a RESET tick, so the tick must be twice the 2 MHz ceiling. This
- * also yields a 250 ns pulse, 150 ns above the §5 minimum.                 */
+/* ADR-004 rule, ADR-017 value: each STEP period is built from a SET tick and
+ * a RESET tick, so the tick must be twice the ceiling. At the 1 MHz ceiling
+ * that is a 2 MHz tick / 500 ns, which also yields a 500 ns pulse, 400 ns
+ * above the §5 minimum. (ADR-004 as written chose 4 MHz / 250 ns for the
+ * original 2 MHz ceiling.)                                                 */
 #define STEPGEN_TICK_HZ             (2u * MOTION_STEP_RATE_MAX_HZ)
 
 #define STEPGEN_TICK_PS             (1000000000000ull / STEPGEN_TICK_HZ)
 
-/* DEVIATES from ADR-004's TIM2 (84 MHz, ARR=20).
+/* DEVIATES from ADR-004's TIM2 (84 MHz, ARR=20; 4 MHz tick).
  *
  * ADR-004/ADR-005 route TIM2_UP -> DMA1_Stream1 -> GPIOA->BSRR. That cannot
  * work on this MCU: RM0090 Rev 22 §2.1 lists the STM32F405xx/07xx bus-matrix
@@ -48,17 +62,31 @@
  *
  * Only DMA2 can, and RM0090 Table 44 gives DMA2 timer requests for TIM1 and
  * TIM8 only. TIM8 is used here (TIM1 left free, TIM3 is the spindle PWM).
- * TIM8 is on APB2: 168 MHz timer clock, ARR = 41 -> exactly 4 MHz.
+ * TIM8 is on APB2: 168 MHz timer clock, ARR = 83 -> exactly 2 MHz (ADR-017;
+ * ARR = 41 -> 4 MHz at the original 2 MHz ceiling).
  *
  * See ADR-012. This needs an owner decision, not a silent substitution.    */
 #ifndef STEPGEN_TIMER_CLK_HZ
 #define STEPGEN_TIMER_CLK_HZ        168000000u   /* APB2TimFreq from the .ioc */
 #endif
 
+/* The tick must be an exact divisor of the timer clock (otherwise the real
+ * tick differs from the one the DDA arithmetic assumes), and TIM8 is a
+ * 16-bit timer so ARR + 1 = clock / tick must fit. Checked here so a bad
+ * ceiling fails the build instead of producing a drifting STEP rate.       */
+_Static_assert(STEPGEN_TIMER_CLK_HZ % STEPGEN_TICK_HZ == 0u,
+               "STEPGEN_TICK_HZ must divide the timer clock exactly");
+_Static_assert(STEPGEN_TIMER_CLK_HZ / STEPGEN_TICK_HZ >= 2u &&
+               STEPGEN_TIMER_CLK_HZ / STEPGEN_TICK_HZ <= 65536u,
+               "TIM8 ARR + 1 must be in 2..65536");
+
 /* ------------------------------------------------------------ DIR guard - */
 /* ADR-006: g leading ticks of the target half are reserved idle for a
  * reversing axis. The ADR proves g=2 sufficient against a worst-case
- * software latency L ~ 502 ns and adopts g=3 (498 ns margin).              */
+ * software latency L ~ 502 ns and adopts g=3. That is a margin of 498 ns at
+ * the original 250 ns tick and 998 ns at the 500 ns tick of ADR-017: the
+ * guard is counted in ticks, so a slower tick makes it more conservative in
+ * time, never less.                                                        */
 #ifndef STEPGEN_DIR_GUARD_TICKS
 #define STEPGEN_DIR_GUARD_TICKS     3u
 #endif
@@ -67,11 +95,13 @@
 /* OPEN (ADR-008): the STEP-DMA refill buffer depth N is explicitly left to
  * be tuned after real interrupt-latency measurement. 1024 ticks is the
  * default used here:
- *   ring      = 1024 ticks = 256 us
- *   half      =  512 ticks = 128 us refill deadline
- *   ISR rate  = 7.8 kHz
+ * (figures for the 2 MHz tick / 500 ns, ADR-017; at the original 4 MHz tick
+ * every time below halves and the ISR rate doubles)
+ *   ring      = 1024 ticks = 512 us
+ *   half      =  512 ticks = 256 us refill deadline (43,008 CPU cycles)
+ *   ISR rate  = 3.9 kHz
  *   RAM       = 4 KB
- *   reversal latency (ADR-006) = [N/2, N] x 250 ns = [128, 256] us
+ *   reversal latency (ADR-006) = [N/2, N] x 500 ns = [256, 512] us
  * Tracked in Docs/PHASE1-STATUS.md; HV-05 and HV-14 inform the final value. */
 #ifndef STEPGEN_RING_TICKS
 #define STEPGEN_RING_TICKS          1024u

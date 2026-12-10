@@ -20,7 +20,8 @@
  *
  *   - Rate magnitude is clamped to 2^31 (= tick/2), which makes two
  *     consecutive stepping ticks impossible, so every pulse is followed by
- *     at least one low tick: 250 ns high / 250 ns low at the 2 MHz ceiling.
+ *     at least one low tick: 500 ns high / 500 ns low at the 1 MHz ceiling
+     (2 MHz tick, ADR-017).
  *
  *   - All five STEP pins are on GPIOA (ADR-005), so a multi-axis tick is a
  *     single bus cycle with no cross-port skew whatsoever.

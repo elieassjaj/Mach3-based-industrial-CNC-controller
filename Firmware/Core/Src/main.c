@@ -130,11 +130,12 @@ int main(void)
    * stepgen_enable_drives() and stepgen_start(), which is deliberate: the
    * host protocol that will do so is Phase 3 work.
    *
-   * If this machine's maximum STEP rate is below the 2 MHz project
-   * ceiling, declare it here - the refill cost follows the base tick, not
-   * the commanded speed, so a lower ceiling directly returns CPU time:
+   * If this machine's maximum STEP rate is below the 1 MHz ceiling of this
+   * variant (ADR-017), declare it here - the refill cost follows the base
+   * tick, not the commanded speed, so a lower ceiling directly returns CPU
+   * time:
    *
-   *   stepgen_configure_max_rate(1000000u);   // 1 MHz -> half the cost
+   *   stepgen_configure_max_rate(500000u);    // 500 kHz -> half the cost
    */
   g_stepgen_ready   = stepgen_init();
   g_stepgen_tick_hz = stepgen_tick_hz();

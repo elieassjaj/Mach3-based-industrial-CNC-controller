@@ -59,27 +59,30 @@ Two things to be aware of when rebuilding in CubeIDE:
   Stream1 vector. The stream is configured at register level, not through
   the HAL handle, so HAL would clear transfer flags and fire callbacks
   behind the engine's back.
-- **Do not enable TIM8's global interrupt.** At the 4 MHz tick it would
-  fire four million times a second (ADR-004).
+- **Do not enable TIM8's global interrupt.** At the 2 MHz tick it would
+  fire two million times a second (ADR-004, ADR-017).
 
 ---
 
 ## Tuning CPU cost to your machine
 
 The refill cost follows the **base tick**, not the commanded speed: at a
-4 MHz tick the engine costs the same whether an axis runs at 2 MHz or at
-100 Hz. If this machine's maximum STEP rate is below the 2 MHz project
-ceiling, say so in `main.c` and get the CPU back:
+2 MHz tick the engine costs the same whether an axis runs at 1 MHz or at
+100 Hz. This firmware variant (STM32F407xx branch) is specified at a
+**1 MHz per-axis ceiling** (ADR-017; `MOTION_STEP_RATE_MAX_HZ`), already half
+the cost of the original 2 MHz design. If this machine's maximum STEP rate
+is lower still, say so in `main.c` and get more CPU back:
 
 ```c
-stepgen_configure_max_rate(1000000u);   /* 1 MHz ceiling -> 2 MHz tick */
+stepgen_configure_max_rate(500000u);    /* 500 kHz ceiling -> 1 MHz tick */
 ```
 
 | Configured max | Base tick | Relative refill cost |
 |---|---|---|
-| 2 MHz | 4 MHz | 1.00 |
-| 1 MHz | 2 MHz | 0.50 |
-| 500 kHz | 1 MHz | 0.25 |
+| 2 MHz (original design, `-DMOTION_STEP_RATE_MAX_HZ=2000000u`) | 4 MHz | 2.00 |
+| **1 MHz (this variant)** | 2 MHz | 1.00 |
+| 500 kHz | 1 MHz | 0.50 |
+| 250 kHz | 500 kHz | 0.25 |
 
 Only exact integer dividers of the 168 MHz timer clock are accepted, so no
 feed rate picks up a systematic divider error. Call it while the engine is
@@ -97,8 +100,8 @@ stepgen_enable_drives();   /* -> READY                        */
 stepgen_start();           /* -> RUNNING                      */
 
 motion_segment_t seg = {0};
-seg.duration_ticks      = 4000;                            /* 1 ms @ 4 MHz */
-seg.rate[MOTION_AXIS_X] = stepgen_rate_from_hz(2000000.0); /* 2 MHz, + dir */
+seg.duration_ticks      = 2000;                            /* 1 ms @ 2 MHz */
+seg.rate[MOTION_AXIS_X] = stepgen_rate_from_hz(1000000.0); /* 1 MHz, + dir */
 seg.rate[MOTION_AXIS_Y] = stepgen_rate_from_hz(-500000.0); /* 500 kHz, -   */
 stepgen_submit_segment(&seg);
 ```

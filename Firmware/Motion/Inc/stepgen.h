@@ -21,14 +21,16 @@ bool stepgen_init(void);
  *
  * This is the one lever that trades capability for CPU. The refill cost is
  * proportional to the TICK rate, not to how fast the axes are actually
- * commanded to move: at a fixed 4 MHz tick the engine costs the same
- * whether an axis is running at 2 MHz or at 100 Hz. So a machine that
- * never needs 2 MHz should say so here and get the CPU back.
+ * commanded to move: at a fixed tick the engine costs the same whether an
+ * axis is running at the ceiling or at 100 Hz. So a machine that never
+ * needs the full ceiling should say so here and get the CPU back.
  *
- *     max rate    tick      refill cost (relative)
- *     2 MHz       4 MHz     1.00   <- the project ceiling
- *     1 MHz       2 MHz     0.50
- *     500 kHz     1 MHz     0.25
+ *     max rate    tick      refill cost (relative to the 1 MHz ceiling)
+ *     1 MHz       2 MHz     1.00   <- the STM32F407xx variant ceiling (ADR-017)
+ *     500 kHz     1 MHz     0.50
+ *     250 kHz     500 kHz   0.25
+ *
+ * (The original 2 MHz / 4 MHz project ceiling would be 2.00 on this scale.)
  *
  * Only exact integer dividers of the timer clock are accepted, so no
  * commanded feed rate ever carries a systematic divider error. Legal only
@@ -91,7 +93,8 @@ uint32_t stepgen_queue_free(void);
 void stepgen_get_status(stepgen_status_t *out);
 uint32_t stepgen_tick_hz(void);
 
-/** Convert a step rate in Hz to the Q32 increment. Saturates at 2 MHz. */
+/** Convert a step rate in Hz to the Q32 increment. Saturates at the
+ *  configured maximum step rate (stepgen_max_rate_hz()). */
 motion_rate_q32_t stepgen_rate_from_hz(double hz);
 
 /** Ring-boundary worker. Invoked by the port's DMA HT/TC interrupt. */

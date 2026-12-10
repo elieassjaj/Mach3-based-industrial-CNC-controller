@@ -86,11 +86,17 @@ static void hv01_bsrr_priority(void)
 /* ---------------------------------------------------------------------- */
 static void hv02_tick_frequency(void)
 {
+    /* Compare against the tick the engine is CONFIGURED for, not the
+     * compile-time default: stepgen_configure_max_rate() may legally have
+     * lowered it, and the timer must then agree with that, not with
+     * STEPGEN_TICK_HZ. At the default ceiling this is 2 MHz (ARR = 83). */
+    const uint32_t expect = stepgen_port_get_tick_hz();
     const uint32_t arr    = STEPGEN_TIM->ARR;
     const uint32_t actual = STEPGEN_TIM_CLK_HZ / (arr + 1u);
     const bool exact = (actual * (arr + 1u) == STEPGEN_TIM_CLK_HZ)
-                    && (actual == STEPGEN_TICK_HZ);
-    record(HV_02_TICK_FREQUENCY, exact, actual, STEPGEN_TICK_HZ);
+                    && (actual == expect)
+                    && (arr == STEPGEN_TIM_ARR_FOR(expect));
+    record(HV_02_TICK_FREQUENCY, exact, actual, expect);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -244,7 +250,7 @@ bool stepgen_stim_max_rate(uint32_t n_axes, uint32_t seconds)
         return false;
     }
     for (uint32_t a = 0; a < n_axes; a++) {
-        hz[a] = (double)MOTION_STEP_RATE_MAX_HZ;
+        hz[a] = (double)stepgen_max_rate_hz();
     }
     return queue_constant(hz, seconds);
 }
@@ -257,8 +263,8 @@ bool stepgen_stim_dir_reversal(uint32_t seconds)
 
     memset(&fwd, 0, sizeof(fwd));
     memset(&rev, 0, sizeof(rev));
-    fwd.rate[MOTION_AXIS_Y] =  stepgen_rate_from_hz((double)MOTION_STEP_RATE_MAX_HZ);
-    rev.rate[MOTION_AXIS_Y] = -stepgen_rate_from_hz((double)MOTION_STEP_RATE_MAX_HZ);
+    fwd.rate[MOTION_AXIS_Y] =  stepgen_rate_from_hz((double)stepgen_max_rate_hz());
+    rev.rate[MOTION_AXIS_Y] = -stepgen_rate_from_hz((double)stepgen_max_rate_hz());
     /* Slower than one ring period, which is ADR-006's operating regime. */
     fwd.duration_ticks = 2u * STEPGEN_RING_TICKS;
     rev.duration_ticks = 2u * STEPGEN_RING_TICKS;
@@ -286,8 +292,12 @@ bool stepgen_stim_mixed_rates(uint32_t seconds)
     /* Deliberately incommensurate, so the relationship between axes is
      * exercised at every relative phase rather than only when they happen
      * to step together. */
+    /* Relative to the configured ceiling C (1 MHz: 1,000,000 / 999,999 /
+     * 500,000 / 333,334 / 166,665). */
+    const double c = (double)stepgen_max_rate_hz();
     const double hz[MOTION_AXIS_COUNT] = {
-        2000000.0, 1999999.0, 1000000.0, 666667.0, 333331.0
+        c, c - 1.0, c / 2.0, (double)(stepgen_max_rate_hz() / 3u + 1u),
+        (double)(stepgen_max_rate_hz() / 6u - 1u)
     };
     return queue_constant(hz, seconds);
 }

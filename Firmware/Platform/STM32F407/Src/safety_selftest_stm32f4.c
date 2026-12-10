@@ -121,7 +121,7 @@ static bool hv42_inputs_idle(void)
  * neither. The end-to-end number is HV-18's, on a scope.
  *
  * What this figure is for: these vectors sit above the STEP ring refill
- * (ADR-004), so their cost is subtracted from the refill's 128 us deadline
+ * (ADR-004), so their cost is subtracted from the refill's 256 us deadline (half-ring at the 2 MHz tick)
  * every time an input moves. HV-04 is the other half of that budget.
  */
 static bool hv43_isr_cost(void)
