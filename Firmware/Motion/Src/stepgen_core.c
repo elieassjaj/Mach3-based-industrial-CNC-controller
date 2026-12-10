@@ -28,6 +28,19 @@ _Static_assert(STEP_Y_PIN == STEP_X_PIN + 1u &&
                "GPIOA STEP pins must stay consecutive in axis order "
                "X,Y,Z,A,B - see Docs/PINOUT.md, ADR-005 and emit_run()");
 
+/* The single-asm-block emission loop is for Cortex-M4 (ARMv7E-M) only. Opt
+ * out with STEPGEN_NO_ASM to build the portable C loop for the same target,
+ * which is how `make test-arm` proves the two bit-exact. It is also off when
+ * STEPGEN_NO_OPT_PRAGMA is set: that opt-out exists for single-stepping, and
+ * at -O0 the asm operand set cannot be allocated ("impossible constraints"),
+ * so the two must agree on the C loop. */
+#if defined(__ARM_ARCH_7EM__) && !defined(STEPGEN_NO_ASM) && \
+    !defined(STEPGEN_NO_OPT_PRAGMA)
+#define STEPGEN_USE_ASM 1
+#else
+#define STEPGEN_USE_ASM 0
+#endif
+
 /* Wrap-safe tick comparison: true when a is at or after b. */
 static inline bool tick_ge(uint32_t a, uint32_t b)
 {
@@ -335,11 +348,13 @@ static seg_result_t next_segment(stepgen_core_t *c, uint32_t at_tick)
 /* once. An earlier per-axis formulation that OR-ed into a pre-blanked      */
 /* buffer compiled to roughly 8 Cortex-M4 cycles per axis per tick - about  */
 /* 95% of a 168 MHz core at the original 4 MHz tick, which fails the CPU-  */
-/* headroom                                                                 */
-/* requirement of Docs/MOTION-ENGINE.md §19. This form removes the          */
+/* headroom requirement of Docs/MOTION-ENGINE.md §19. This form removes the */
 /* read-modify-write, the blanking pass, and all per-tick bookkeeping.      */
 /*                                                                          */
-/* The cost is an ESTIMATE from the generated code until HV-04 measures it. */
+/* On Cortex-M4 the hot loop is a single inline-asm block (see below); the */
+/* portable C loop is the reference and the fallback. Cycle figures quoted  */
+/* in comments and docs are ESTIMATES from the generated code until HV-04   */
+/* measures them on the board.                                              */
 /* ---------------------------------------------------------------------- */
 
 static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
@@ -364,6 +379,77 @@ static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
 
     const uint32_t s0[MOTION_AXIS_COUNT] = { px, py, pz, pA, pB };
 
+#if STEPGEN_USE_ASM
+    /* One asm statement holds the whole loop, all five axes and the loop
+     * control, so the carry flag never has to survive between two asm
+     * statements (the compiler may schedule flag-clobbering code between
+     * them) and the allocator sees a fixed set of 13 live registers it can
+     * always satisfy: no stack spills at any optimisation level.
+     *
+     * Per axis: `adds p, p, inc` adds and leaves the carry in C; `adcs b, b,
+     * b` then computes b = 2*b + C. Highest pin first, so X ends in bit 0.
+     * b is re-seeded each tick with SEED = idle >> (STEP_X_PIN + 5): the five
+     * doublings shift it up by 5 and the final `lsls #STEP_X_PIN` by another
+     * STEP_X_PIN, which lands it exactly on `idle` (the BSRR reset bits of
+     * the five STEP pins, bits 24..28), while the five carries end up at
+     * bits 8..12 = the BSRR set bits of the axes that stepped. So b is the
+     * finished BSRR word: one store, zero cross-axis skew (ADR-005). SEED
+     * (0xF800) fits MOVW's 16-bit immediate.
+     *
+     * Two ticks per iteration (loop overhead is amortised over twice the
+     * work); an odd n is handled by one tick executed before the loop.
+     * Behaviour is bit-exact with the C loop below; Tests/test_emit_arm.c
+     * proves that on a Cortex-M4 model (`make test-arm`). */
+#define STEPGEN_SEED ((((uint32_t)STEP_PINS_MASK_GPIOA) << 16) >> (STEP_X_PIN + 5u))
+    _Static_assert((STEPGEN_SEED << (STEP_X_PIN + 5u)) == (((uint32_t)STEP_PINS_MASK_GPIOA) << 16),
+                   "STEPGEN_SEED must reproduce the idle BSRR word exactly");
+    _Static_assert(STEPGEN_SEED <= 0xFFFFu, "STEPGEN_SEED must fit MOVW");
+#define STEPGEN_TICK_ASM                                                    \
+        "movw   %[b], %[seed]\n\t"                                          \
+        "adds   %[pB], %[pB], %[iB]\n\t" "adcs   %[b], %[b], %[b]\n\t"      \
+        "adds   %[pA], %[pA], %[iA]\n\t" "adcs   %[b], %[b], %[b]\n\t"      \
+        "adds   %[pz], %[pz], %[iz]\n\t" "adcs   %[b], %[b], %[b]\n\t"      \
+        "adds   %[py], %[py], %[iy]\n\t" "adcs   %[b], %[b], %[b]\n\t"      \
+        "adds   %[px], %[px], %[ix]\n\t" "adcs   %[b], %[b], %[b]\n\t"      \
+        "lsls   %[b], %[b], %[sh]\n\t"                                      \
+        "str    %[b], [%[p]], #4\n\t"
+#define STEPGEN_ASM_OPERANDS_OUT                                            \
+        [b] "=&r" (b), [p] "+r" (p),                                        \
+        [px] "+r" (px), [py] "+r" (py), [pz] "+r" (pz),                     \
+        [pA] "+r" (pA), [pB] "+r" (pB)
+#define STEPGEN_ASM_OPERANDS_IN                                             \
+        [ix] "r" (ix), [iy] "r" (iy), [iz] "r" (iz),                        \
+        [iA] "r" (iA), [iB] "r" (iB),                                       \
+        [seed] "i" (STEPGEN_SEED), [sh] "i" (STEP_X_PIN)
+
+    (void)idle;                 /* folded into SEED in this path */
+    uint32_t *p = buf;
+    uint32_t *const end = buf + n;
+    uint32_t b;
+
+    if ((n & 1u) != 0u) {
+        __asm__ volatile (STEPGEN_TICK_ASM
+            : STEPGEN_ASM_OPERANDS_OUT
+            : STEPGEN_ASM_OPERANDS_IN
+            : "cc", "memory");
+    }
+    if (p != end) {
+        __asm__ volatile (
+            "1:\n\t"
+            STEPGEN_TICK_ASM
+            STEPGEN_TICK_ASM
+            "cmp    %[p], %[end]\n\t"
+            "bne    1b\n\t"
+            : STEPGEN_ASM_OPERANDS_OUT
+            : STEPGEN_ASM_OPERANDS_IN, [end] "r" (end)
+            : "cc", "memory");
+    }
+#undef STEPGEN_ASM_OPERANDS_IN
+#undef STEPGEN_ASM_OPERANDS_OUT
+#undef STEPGEN_TICK_ASM
+#undef STEPGEN_SEED
+#else
+    /* Portable reference loop (host builds, other cores, STEPGEN_NO_ASM). */
     for (uint32_t k = 0; k < n; k++) {
         uint32_t b;
         uint32_t q;
@@ -379,6 +465,7 @@ static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
 
         buf[k] = (b << STEP_X_PIN) | idle;
     }
+#endif
 
     ax[MOTION_AXIS_X].phase = px; ax[MOTION_AXIS_Y].phase = py;
     ax[MOTION_AXIS_Z].phase = pz; ax[MOTION_AXIS_A].phase = pA;
