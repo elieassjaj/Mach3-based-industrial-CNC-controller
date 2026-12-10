@@ -49,7 +49,7 @@ links (84 KB flash, SRAM1 36.7%, SRAM2 25%).
 |---|---|
 | `.ioc` | `TIM8_UP` → `DMA2_Stream1` Ch7, direct mode, word width, circular, very high priority, `NVIC.DMA2_Stream1_IRQn` preempt 2 (ADR-012) |
 | `Core/Src/stm32f4xx_it.c` | `DMA2_Stream1_IRQHandler` calls `stepgen_dma_isr()` from its `USER CODE` block and returns before `HAL_DMA_IRQHandler()` |
-| `STM32F407VGTX_FLASH.ld` | `RAM` split into SRAM1 112 K + `SRAM2` 16 K, with `.stepgen_ram (NOLOAD)` in SRAM2 |
+| `STM32F407VETX_FLASH.ld` | `RAM` split into SRAM1 112 K + `SRAM2` 16 K, with `.stepgen_ram (NOLOAD)` in SRAM2 |
 | `Core/Src/main.c` | `stepgen_init()` in `USER CODE BEGIN 2`, after `MX_TIM8_Init()` |
 | Regeneration-safe | Every edit is inside `USER CODE` markers; `Motion/` and `Platform/` sit outside `Core/`, which CubeMX never touches |
 
@@ -146,7 +146,7 @@ so a CubeMX regeneration cannot remove it either. What it can do is rewrite
 `STEPGEN_BUFFERS_SECTION` no longer has to be set by hand either. It
 defaults to `.stepgen_ram` in `stepgen.c` whenever `STM32F407xx` is
 defined, because both build configurations link
-`STM32F407VGTX_FLASH.ld`, which is the file that defines that section — so
+`STM32F407VETX_FLASH.ld`, which is the file that defines that section — so
 the section name is a fact about this project, not a build-time choice.
 
 That default exists because forgetting the symbol did **not** fail the

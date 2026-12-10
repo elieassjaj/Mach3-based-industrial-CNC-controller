@@ -1,6 +1,6 @@
 /**
  * @file    safety_port_stm32f4.c
- * @brief   STM32F407VGT6 GPIOE + EXTI port for the digital-input manager.
+ * @brief   STM32F407VET6 GPIOE + EXTI port for the digital-input manager.
  *
  *      PE0..PE14 ──► EXTI0,1,2,3,4,9_5,15_10 ──► safety_input_on_*_edge()
  *                         (PE2 alone at NVIC priority 0)

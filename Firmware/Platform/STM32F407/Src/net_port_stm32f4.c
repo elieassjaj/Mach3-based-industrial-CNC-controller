@@ -1,6 +1,6 @@
 /**
  * @file    net_port_stm32f4.c
- * @brief   STM32F407VGT6 Ethernet hardware port (see net_port_stm32f4.h).
+ * @brief   STM32F407VET6 Ethernet hardware port (see net_port_stm32f4.h).
  *
  * ADR-013's PHY reset pulse, plus the introspection HV-20..HV-22 need.
  */

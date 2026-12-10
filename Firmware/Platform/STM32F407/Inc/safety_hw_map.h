@@ -1,6 +1,6 @@
 /**
  * @file    safety_hw_map.h
- * @brief   STM32F407VGT6 peripheral allocation for the digital inputs (M3).
+ * @brief   STM32F407VET6 peripheral allocation for the digital inputs (M3).
  *
  * All 15 inputs are on GPIOE (Docs/PINOUT.md), which is what makes the
  * whole subsystem cheap: one IDR read is a complete, skew-free sample of

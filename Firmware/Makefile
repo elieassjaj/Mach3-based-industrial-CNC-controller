@@ -279,7 +279,7 @@ FW_SRC_VENDOR := $(wildcard Core/Src/*.c) \
                  $(wildcard Middlewares/Third_Party/LwIP/src/core/ipv4/*.c) \
                  Middlewares/Third_Party/LwIP/src/netif/ethernet.c
 
-FW_LD := -TSTM32F407VGTX_FLASH.ld --specs=nosys.specs --specs=nano.specs \
+FW_LD := -TSTM32F407VETX_FLASH.ld --specs=nosys.specs --specs=nano.specs \
          -Wl,--gc-sections -Wl,-Map=$(BUILD)/fw/CNC5AX-ETH.map
 
 .PHONY: firmware
@@ -297,7 +297,10 @@ firmware: | $(BUILD)
 	  o=$(BUILD)/fw/$$(echo $$f | tr / _ | sed 's/\.c$$/.o/'); \
 	  $(ARM_CC) $(FW_VENDOR) -c $$f -o $$o || exit 1; \
 	done
-	@$(ARM_CC) $(FW_BASE) -c Core/Startup/startup_stm32f407vgtx.s \
+	@$(ARM_CC) $(FW_BASE) -c Core/Startup/startup_stm32f407vetx.s \
 	  -o $(BUILD)/fw/startup.o
 	@$(ARM_CC) $(FW_ARCH) $(FW_LD) $(BUILD)/fw/*.o -o $(BUILD)/fw/CNC5AX-ETH.elf
 	@arm-none-eabi-size $(BUILD)/fw/CNC5AX-ETH.elf
+	@arm-none-eabi-size -A $(BUILD)/fw/CNC5AX-ETH.elf | awk \
+	  '/^\.(isr_vector|text|rodata|ARM|init_array|fini_array|data) /{f+=$$2} \
+	   END{printf "flash image %d bytes of 524288 (STM32F407VET6, 512 KB) = %.1f%%\n", f, f*100/524288}'

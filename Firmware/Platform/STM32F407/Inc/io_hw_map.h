@@ -1,6 +1,6 @@
 /**
  * @file    io_hw_map.h
- * @brief   STM32F407VGT6 peripheral allocation for the output subsystem.
+ * @brief   STM32F407VET6 peripheral allocation for the output subsystem.
  *
  * Relay and both LEDs are on GPIOB, and so is the spindle PWM pin, so the
  * whole subsystem needs one GPIO clock and one timer.

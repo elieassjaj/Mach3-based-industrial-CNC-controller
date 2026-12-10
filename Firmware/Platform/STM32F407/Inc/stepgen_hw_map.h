@@ -1,6 +1,6 @@
 /**
  * @file    stepgen_hw_map.h
- * @brief   STM32F407VGT6 peripheral allocation for the STEP/DIR generator.
+ * @brief   STM32F407VET6 peripheral allocation for the STEP/DIR generator.
  *
  * ====================== DEVIATION FROM ADR-004/ADR-005 ===================
  * The frozen ADRs route TIM2_UP -> DMA1_Stream1 -> GPIOA->BSRR, and the

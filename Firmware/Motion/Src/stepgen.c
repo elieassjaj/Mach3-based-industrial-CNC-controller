@@ -20,7 +20,7 @@
  * NVIC priority table in stepgen_hw_map.h is the other half.
  * ---------------------------------------------------------------------- */
 /* On the target the section name is a property of THIS project - both
- * STM32CubeIDE build configurations link STM32F407VGTX_FLASH.ld, which
+ * STM32CubeIDE build configurations link STM32F407VETX_FLASH.ld, which
  * defines .stepgen_ram - so it defaults here rather than depending on
  * somebody remembering to add a -D in the IDE's project properties.
  * Forgetting it does not fail the build: the ring silently falls back into

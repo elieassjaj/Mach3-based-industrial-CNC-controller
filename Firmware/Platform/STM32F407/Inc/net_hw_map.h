@@ -1,6 +1,6 @@
 /**
  * @file    net_hw_map.h
- * @brief   STM32F407VGT6 hardware allocation for the Ethernet subsystem (M12).
+ * @brief   STM32F407VET6 hardware allocation for the Ethernet subsystem (M12).
  *
  * Same convention as stepgen_hw_map.h: every peripheral and pin the network
  * port touches is named here and nowhere else, so a reader can see the whole
@@ -36,7 +36,7 @@
 #define NET_STEP_DMA_IRQn           DMA2_Stream1_IRQn
 
 /* -------------------------------------------------------- SRAM regions -- */
-/* RM0090 Section 2.1 memory map, matching STM32F407VGTX_FLASH.ld:
+/* RM0090 Section 2.1 memory map, matching STM32F407VETX_FLASH.ld:
  *   SRAM1  0x20000000 + 112K   default RAM region - Ethernet and lwIP live
  *                              here, and ADR-012 requires that they do
  *   SRAM2  0x2001C000 + 16K    carved out for the STEP-DMA ring only

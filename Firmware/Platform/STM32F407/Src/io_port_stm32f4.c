@@ -1,6 +1,6 @@
 /**
  * @file    io_port_stm32f4.c
- * @brief   STM32F407VGT6 GPIOB + TIM3_CH1 port for the output subsystem.
+ * @brief   STM32F407VET6 GPIOB + TIM3_CH1 port for the output subsystem.
  *
  *      PB8  relay      GPIO output, active high (Docs/PINOUT.md)
  *      PB2  run LED    GPIO output

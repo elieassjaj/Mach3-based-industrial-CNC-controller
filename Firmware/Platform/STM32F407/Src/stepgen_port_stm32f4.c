@@ -1,6 +1,6 @@
 /**
  * @file    stepgen_port_stm32f4.c
- * @brief   STM32F407VGT6 hardware port for the STEP/DIR generator.
+ * @brief   STM32F407VET6 hardware port for the STEP/DIR generator.
  *
  *      TIM8 UP ──► DMA2 Stream1 Ch7 ──► GPIOA->BSRR   (STEP X..B, PA8..PA12)
  *      CPU (boundary ISR)           ──► GPIOD->BSRR   (DIR X..B, ADR-006)

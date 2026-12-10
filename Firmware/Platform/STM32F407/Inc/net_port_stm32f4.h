@@ -1,6 +1,6 @@
 /**
  * @file    net_port_stm32f4.h
- * @brief   STM32F407VGT6 hardware port for the Ethernet subsystem (M12).
+ * @brief   STM32F407VET6 hardware port for the Ethernet subsystem (M12).
  *
  * Deliberately small. The MAC, the RMII pins and the lwIP plumbing are the
  * generated project's; what is genuinely this project's are the PHY reset
