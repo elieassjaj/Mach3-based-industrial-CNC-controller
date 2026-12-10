@@ -36,9 +36,15 @@ int g_fail = 0, g_checks = 0, g_case_failed = 0;
 const char *g_case = "";
 
 /* Slice used throughout: 4 ms, the ncPod-derived recommendation. At the
- * 4 MHz base tick that is 16000 ticks exactly. */
+ * configured base tick that is SLICE_TICKS ticks (8000 at the 2 MHz tick of
+ * the STM32F407xx variant, 16000 at the original 4 MHz tick). */
 #define SLICE_US   4000u
 #define SLICE_TICKS (SLICE_US * (STEPGEN_TICK_HZ / 1000000u))
+
+/* Steps one axis can take in one slice at the configured ceiling:
+ * ceiling [Hz] x 4 ms. Expressed from the config so the rate-ceiling
+ * tests follow whichever ceiling the build was configured with. */
+#define SLICE_CEIL_STEPS (MOTION_STEP_RATE_MAX_HZ / 250u)
 
 /* The engine fills the STEP DMA ring a half at a time, so the last ticks of
  * a segment are still in the pipeline when the segment's own tick count has
@@ -628,16 +634,17 @@ static void test_slice_must_convert_exactly(void)
     TCASE("a slice that is not a whole number of ticks is refused");
     engine_reset();
 
-    /* At the default 4 MHz tick every integer microsecond lands on a whole
-     * number of ticks, so the inexact case needs a tick that is not a whole
-     * number of MHz. 168 MHz / 50 = 3.36 MHz is a legal machine
-     * configuration (1.68 MHz maximum step rate) and is not. */
-    CHECK(stepgen_configure_max_rate(1680000u));
-    CHECK_EQI(stepgen_tick_hz(), 3360000u);
+    /* At the default tick (a whole number of MHz) every integer microsecond
+     * lands on a whole number of ticks, so the inexact case needs a tick
+     * that is not a whole number of MHz. 168 MHz / 100 = 1.68 MHz is a legal
+     * machine configuration (0.84 MHz maximum step rate, below either
+     * firmware ceiling) and is not. */
+    CHECK(stepgen_configure_max_rate(840000u));
+    CHECK_EQI(stepgen_tick_hz(), 1680000u);
     CHECK(stepgen_enable_drives());
 
     cnc_motion_record_t r = rec_axis(0, 1);
-    /* 5 us x 3.36 MHz = 16.8 ticks - not representable. Rounding it would
+    /* 5 us x 1.68 MHz = 8.4 ticks - not representable. Rounding it would
      * put a permanent, invisible timing error on every feed. */
     size_t n = cnc_encode_motion(tx, sizeof(tx), ++host_seq, 1, 5u, &r, 1, 0);
     size_t rl = deliver(tx, n, 100);
@@ -645,7 +652,7 @@ static void test_slice_must_convert_exactly(void)
     CHECK_EQI(st.last_reject_reason, CNC_REJECT_SLICE_NOT_EXACT);
     CHECK_EQI(st.last_block_seq, 0);
 
-    /* 25 us at the same tick is exactly 84 ticks, and is accepted. */
+    /* 25 us at the same tick is exactly 42 ticks, and is accepted. */
     n = cnc_encode_motion(tx, sizeof(tx), ++host_seq, 1, 25u, &r, 1, 0);
     rl = deliver(tx, n, 101);
     CHECK(reply_status(rl, &st));
@@ -658,13 +665,14 @@ static void test_rate_ceiling_is_refused_not_clamped(void)
 {
     cnc_status_t st;
 
-    TCASE("a rate above the 2 MHz ceiling is refused, never clamped");
+    TCASE("a rate above the configured ceiling is refused, never clamped");
     engine_reset();
     CHECK(stepgen_enable_drives());
 
-    /* 4 ms at 2 MHz is 8000 steps. Ask for one more. Clamping would turn a
-     * straight coordinated move into a curve, silently. */
-    cnc_motion_record_t r = rec_axis(0, 8001);
+    /* 4 ms at the ceiling is SLICE_CEIL_STEPS steps. Ask for one more.
+     * Clamping would turn a straight coordinated move into a curve,
+     * silently. */
+    cnc_motion_record_t r = rec_axis(0, SLICE_CEIL_STEPS + 1);
     size_t rl = send_motion(1, &r, 1, 0, 100);
     CHECK(reply_status(rl, &st));
     CHECK_EQI(st.last_reject_reason, CNC_REJECT_RATE_TOO_HIGH);
@@ -673,7 +681,7 @@ static void test_rate_ceiling_is_refused_not_clamped(void)
     TDONE();
 
     TCASE("exactly the ceiling is accepted");
-    r = rec_axis(0, 8000);
+    r = rec_axis(0, SLICE_CEIL_STEPS);
     rl = send_motion(1, &r, 1, 0, 101);
     CHECK(reply_status(rl, &st));
     CHECK_EQI(st.last_reject_reason, CNC_REJECT_NONE);
@@ -684,7 +692,7 @@ static void test_rate_ceiling_is_refused_not_clamped(void)
     CHECK(stepgen_enable_drives());
     cnc_motion_record_t bad[2];
     bad[0] = rec_axis(0, 10);
-    bad[1] = rec_axis(3, 9000);                    /* over the ceiling */
+    bad[1] = rec_axis(3, SLICE_CEIL_STEPS + 1000); /* over the ceiling */
     const uint32_t before = stepgen_queue_free();
     rl = send_motion(1, bad, 2, 0, 200);
     CHECK(reply_status(rl, &st));

@@ -50,9 +50,12 @@ GOLDEN = {
         "03000000f1fb0900fbffffffffffffff0000000000010000000000000000"
         "000000000000000000000700000000000000678af2c6"),
     # cnc_encode_info(seq=1, cnc_session_get_info()) on the default build
+    # (STM32F407xx variant: 2 MHz tick, 1 MHz per-axis STEP ceiling; ADR-017).
+    # Only the tick_hz / max_step_rate_hz fields and the CRC differ from the
+    # earlier 4 MHz / 2 MHz build.
     "info_seq1": (
-        "4335503101822000010000000105400000093d0080841e00200014"
-        "00c8000000020005100001c0a8050ae2d657a02464"),
+        "4335503101822000010000000105400080841e0040420f0020001400"
+        "c8000000020005100001c0a8050ae2d60ffd0fa6"),
 }
 
 
@@ -93,8 +96,8 @@ class CodecTests(unittest.TestCase):
         op, seq, p = c5p1.unframe(g("info_seq1"))
         self.assertEqual(op, c5p1.OP_INFO)
         info = c5p1.parse_info(p)
-        self.assertEqual(info["tick_hz"], 4_000_000)
-        self.assertEqual(info["max_step_rate_hz"], 2_000_000)
+        self.assertEqual(info["tick_hz"], 2_000_000)
+        self.assertEqual(info["max_step_rate_hz"], 1_000_000)
         self.assertEqual(info["queue_depth"], 64)
         self.assertEqual(info["max_records"], 32)
         self.assertEqual(info["mac"], "02:00:05:10:00:01")
@@ -136,10 +139,17 @@ class CodecTests(unittest.TestCase):
         info = c5p1.parse_info(c5p1.unframe(g("info_seq1"))[2])
         recs, n = c5p1.plan_move(info, 0, 2000, 2.0, 4000)
         self.assertEqual(n, 500)
-        c5p1.plan_move(info, 0, 10, 1.0, 3)          # 3 us = 12 ticks at 4 MHz
-        with self.assertRaises(c5p1.Refused):        # 3 MHz > 2 MHz ceiling
-            c5p1.plan_move(info, 0, 3_000_000, 1.0, 4000)
-        c5p1.plan_move(info, 0, 2_000_000, 1.0, 4000)  # exactly the ceiling
+        c5p1.plan_move(info, 0, 10, 1.0, 3)          # 3 us = 6 ticks at 2 MHz
+        with self.assertRaises(c5p1.Refused):        # 1.5 MHz > 1 MHz ceiling
+            c5p1.plan_move(info, 0, 1_500_000, 1.0, 4000)
+        c5p1.plan_move(info, 0, 1_000_000, 1.0, 4000)  # exactly the ceiling
+        # The host tool is not tied to one ceiling: the same checks hold for
+        # the original 4 MHz tick / 2 MHz ceiling a different build reports.
+        wide = dict(info, tick_hz=4_000_000, max_step_rate_hz=2_000_000)
+        c5p1.plan_move(wide, 0, 10, 1.0, 3)          # 12 ticks at 4 MHz
+        with self.assertRaises(c5p1.Refused):
+            c5p1.plan_move(wide, 0, 3_000_000, 1.0, 4000)
+        c5p1.plan_move(wide, 0, 2_000_000, 1.0, 4000)
         slow = dict(info, tick_hz=400_000, max_step_rate_hz=200_000)
         c5p1.plan_move(slow, 0, 200_000, 1.0, 4000)
         with self.assertRaises(c5p1.Refused):        # 1.2 ticks: not exact
@@ -159,7 +169,7 @@ class FakeDevice:
 
     DEPTH = 64
 
-    def __init__(self, stream_ms=20, drain_per_tick=8, tick_hz=4_000_000):
+    def __init__(self, stream_ms=20, drain_per_tick=8, tick_hz=2_000_000):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.sock.settimeout(0.002)
@@ -419,7 +429,7 @@ class SessionTests(unittest.TestCase):
         self.fake.last_seq_seen, self.fake.seq_started = 1000, True
         d = self.new_dev()
         info = d.connect()
-        self.assertEqual(info["tick_hz"], 4_000_000)
+        self.assertEqual(info["tick_hz"], 2_000_000)
         self.assertEqual(d.seq, 1001)
         self.assertEqual(d.control("enable")["reject"], 0)
         self.assertEqual(self.fake.state, 2)

@@ -19,6 +19,14 @@ const char *g_case = "";
 
 #define TICK_NS   (1000000000.0 / (double)STEPGEN_TICK_HZ)
 
+/* Every rate and duration below is expressed relative to the configured
+ * ceiling / tick (cnc_motion_config.h) so the suite is meaningful for any
+ * ceiling, not just the one it was first written against. CEIL is the
+ * per-axis STEP ceiling in Hz; TICKS_PER_MS converts wall time to ticks.
+ * `make test-2mhz` rebuilds the whole suite at the original 2 MHz ceiling. */
+#define CEIL            ((double)MOTION_STEP_RATE_MAX_HZ)
+#define TICKS_PER_MS    ((uint32_t)(STEPGEN_TICK_HZ / 1000u))
+
 /* ------------------------------------------------------------------ */
 /* Trace helpers                                                       */
 /* ------------------------------------------------------------------ */
@@ -135,16 +143,16 @@ static void begin(void)
 #define GUARD STEPGEN_DIR_GUARD_TICKS
 
 /* ------------------------------------------------------------------ */
-/* 1. Waveform shape at the 2 MHz maximum                              */
+/* 1. Waveform shape at the configured maximum rate                   */
 /* ------------------------------------------------------------------ */
 static void test_max_rate_waveform(void)
 {
-    TCASE("2 MHz on X: one-tick pulse, one-tick gap, exact count");
+    TCASE("ceiling rate on X: one-tick pulse, one-tick gap, exact count");
     begin();
 
-    const uint32_t D = 200000u;              /* 50 ms @ 4 MHz */
+    const uint32_t D = 50u * TICKS_PER_MS;    /* 50 ms */
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_X] = 2000000.0;
+    hz[MOTION_AXIS_X] = CEIL;
     submit(D, hz, 1);
     CHECK(stepgen_start());
     sim_port_run_ticks(D);
@@ -158,16 +166,16 @@ static void test_max_rate_waveform(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 2. Five axes simultaneously at 2 MHz, zero cross-axis skew          */
+/* 2. Five axes simultaneously at the ceiling, zero cross-axis skew   */
 /* ------------------------------------------------------------------ */
 static void test_five_axes_max_rate(void)
 {
-    TCASE("5 axes @ 2 MHz, single GPIOA word, zero skew");
+    TCASE("5 axes @ ceiling, single GPIOA word, zero skew");
     begin();
 
-    const uint32_t D = 400000u;              /* 100 ms @ 4 MHz */
+    const uint32_t D = 100u * TICKS_PER_MS;   /* 100 ms */
     double hz[MOTION_AXIS_COUNT];
-    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { hz[a] = 2000000.0; }
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { hz[a] = CEIL; }
     submit(D, hz, 7);
     CHECK(stepgen_start());
     sim_port_run_ticks(D);
@@ -195,8 +203,8 @@ static void test_rate_accuracy(void)
     TCASE("DDA long-run accuracy across mixed axis rates");
     begin();
 
-    const uint32_t D = 4000000u;             /* 1 s @ 4 MHz */
-    double hz[MOTION_AXIS_COUNT] = { 1000.0, 123456.0, 999999.0, 2000000.0, 17.0 };
+    const uint32_t D = 1000u * TICKS_PER_MS;  /* 1 s */
+    double hz[MOTION_AXIS_COUNT] = { 1000.0, 123456.0, CEIL - 1.0, CEIL, 17.0 };
     submit(D, hz, 11);
     CHECK(stepgen_start());
     sim_port_run_ticks(D);
@@ -224,12 +232,12 @@ static void test_rate_accuracy(void)
 /* ------------------------------------------------------------------ */
 static void test_dir_setup_hold(void)
 {
-    TCASE("DIR setup/hold >= 200 ns around a 2 MHz reversal");
+    TCASE("DIR setup/hold >= 200 ns around a ceiling-rate reversal");
     begin();
 
     double fwd[MOTION_AXIS_COUNT] = {0}, rev[MOTION_AXIS_COUNT] = {0};
-    fwd[MOTION_AXIS_Y] =  2000000.0;
-    rev[MOTION_AXIS_Y] = -2000000.0;
+    fwd[MOTION_AXIS_Y] =  CEIL;
+    rev[MOTION_AXIS_Y] = -CEIL;
     submit(2000u, fwd, 1);
     submit(2000u, rev, 2);
     CHECK(stepgen_start());
@@ -261,8 +269,8 @@ static void test_dir_guard_exhaustive(void)
     begin();
 
     double fwd[MOTION_AXIS_COUNT] = {0}, rev[MOTION_AXIS_COUNT] = {0};
-    fwd[MOTION_AXIS_Z] =  1500000.0;
-    rev[MOTION_AXIS_Z] = -1700000.0;
+    fwd[MOTION_AXIS_Z] =  0.75 * CEIL;
+    rev[MOTION_AXIS_Z] = -0.85 * CEIL;
     CHECK(stepgen_start());
 
     for (uint32_t k = 0; k < 200u; k++) {
@@ -308,11 +316,11 @@ static void test_fast_reversal_stall(void)
      * segment wait, not overwrite the pending change - overwriting would
      * silently run the axis the wrong way. */
     double fwd[MOTION_AXIS_COUNT] = {0}, rev[MOTION_AXIS_COUNT] = {0};
-    fwd[MOTION_AXIS_X] =  1000000.0;
-    rev[MOTION_AXIS_X] = -1000000.0;
+    fwd[MOTION_AXIS_X] =  0.5 * CEIL;
+    rev[MOTION_AXIS_X] = -0.5 * CEIL;
     CHECK(stepgen_start());
 
-    const uint32_t SEG = 64u;           /* 16 us, far below the 256 us ring */
+    const uint32_t SEG = 64u;           /* far below one ring period */
     uint32_t rejected = 0;
     for (uint32_t k = 0; k < 400u; k++) {
         /* The queue is expected to back up: stalling for a pending
@@ -367,7 +375,7 @@ static void test_starvation(void)
     begin();
 
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_A] = 500000.0;
+    hz[MOTION_AXIS_A] = 0.25 * CEIL;
     submit(1000u, hz, 1);
     CHECK(stepgen_start());
     sim_port_run_ticks(STEPGEN_RING_TICKS * 4u);
@@ -396,7 +404,7 @@ static void test_underrun_is_fatal(void)
     begin();
 
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_B] = 2000000.0;
+    hz[MOTION_AXIS_B] = CEIL;
     for (uint32_t k = 0; k < 8u; k++) { submit(STEPGEN_RING_TICKS, hz, k); }
     CHECK(stepgen_start());
 
@@ -425,7 +433,7 @@ static void test_estop_and_recovery(void)
     begin();
 
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_X] = 2000000.0;
+    hz[MOTION_AXIS_X] = CEIL;
     for (uint32_t k = 0; k < 8u; k++) { submit(STEPGEN_RING_TICKS, hz, k); }
     CHECK(stepgen_start());
     sim_port_run_ticks(1000u);
@@ -499,32 +507,34 @@ static void test_configurable_tick(void)
     CHECK_EQI(stepgen_tick_hz(), STEPGEN_TICK_HZ);
     CHECK_EQI(stepgen_max_rate_hz(), MOTION_STEP_RATE_MAX_HZ);
 
-    /* A machine that never needs 2 MHz gets the CPU back: the refill cost
-     * follows the tick, not the commanded speed. */
-    CHECK(stepgen_configure_max_rate(1000000u));
-    CHECK_EQI(stepgen_tick_hz(), 2000000u);
-    CHECK_EQI(stepgen_max_rate_hz(), 1000000u);
+    /* A machine that never needs the full ceiling gets the CPU back: the
+     * refill cost follows the tick, not the commanded speed. Halving the
+     * ceiling halves the tick. */
+    const uint32_t HALF = MOTION_STEP_RATE_MAX_HZ / 2u;
+    CHECK(stepgen_configure_max_rate(HALF));
+    CHECK_EQI(stepgen_tick_hz(), 2u * HALF);
+    CHECK_EQI(stepgen_max_rate_hz(), HALF);
 
-    /* The rate clamp is tick-relative, so 2^31 now means 1 MHz, and a
+    /* The rate clamp is tick-relative, so 2^31 now means HALF Hz, and a
      * request above the configured maximum saturates rather than wrapping. */
-    CHECK_EQI(stepgen_rate_from_hz(1000000.0), STEPGEN_RATE_MAX_Q32);
-    CHECK_EQI(stepgen_rate_from_hz(2000000.0), STEPGEN_RATE_MAX_Q32);
-    CHECK_EQI(stepgen_rate_from_hz(500000.0),  STEPGEN_RATE_MAX_Q32 / 2);
+    CHECK_EQI(stepgen_rate_from_hz((double)HALF), STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz(CEIL),         STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz((double)HALF / 2.0), STEPGEN_RATE_MAX_Q32 / 2);
 
     /* Above the project ceiling is refused. */
     CHECK(!stepgen_configure_max_rate(MOTION_STEP_RATE_MAX_HZ + 1u));
     CHECK(!stepgen_configure_max_rate(0u));
-    CHECK_EQI(stepgen_max_rate_hz(), 1000000u);   /* unchanged by a refusal */
+    CHECK_EQI(stepgen_max_rate_hz(), HALF);       /* unchanged by a refusal */
 
     /* Not legal once the drives are live. */
     CHECK(stepgen_enable_drives());
-    CHECK(!stepgen_configure_max_rate(500000u));
-    CHECK_EQI(stepgen_max_rate_hz(), 1000000u);
+    CHECK(!stepgen_configure_max_rate(HALF / 2u));
+    CHECK_EQI(stepgen_max_rate_hz(), HALF);
 
     /* The waveform at the reduced ceiling is still one tick high, one low. */
     sim_trace_reset(&g_sim_trace);
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_Z] = 1000000.0;
+    hz[MOTION_AXIS_Z] = (double)HALF;
     submit(20000u, hz, 1);
     CHECK(stepgen_start());
     sim_port_run_ticks(20000u);
@@ -538,7 +548,7 @@ static void test_configurable_tick(void)
 /* ------------------------------------------------------------------ */
 static void test_validation(void)
 {
-    TCASE("segments above 2 MHz or of zero length are rejected");
+    TCASE("segments above the ceiling or of zero length are rejected");
     begin();
 
     motion_segment_t s;
@@ -557,7 +567,8 @@ static void test_validation(void)
     CHECK(stepgen_submit_segment(&s));
 
     CHECK_EQI(stepgen_rate_from_hz(1.0e9), STEPGEN_RATE_MAX_Q32);
-    CHECK_EQI(stepgen_rate_from_hz(2000000.0), STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz(CEIL), STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz(2.0 * CEIL), STEPGEN_RATE_MAX_Q32);
     TDONE();
 }
 

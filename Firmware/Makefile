@@ -36,7 +36,10 @@ HOST_INC   := $(MOTION_INC) -IPlatform/Host/Src -ITests
 HOST_SRC   := $(MOTION_SRC) \
               Platform/Host/Src/stepgen_port_sim.c \
               Platform/Host/Src/sim_trace.c
-HOST_FLAGS := -std=c11 -O2 -g $(WARN) $(HOST_INC)
+# HOST_EXTRA lets a caller override compile-time configuration without
+# editing a header (see test-2mhz below).
+HOST_EXTRA ?=
+HOST_FLAGS := -std=c11 -O2 -g $(WARN) $(HOST_INC) $(HOST_EXTRA)
 
 # The safety core reaches the motion engine through stepgen.h, so anything
 # that links it also links the real engine on its simulation port. That is
@@ -57,7 +60,7 @@ IO_HOST_SRC := $(IO_SRC) Platform/Host/Src/io_port_sim.c
 HOST_HDRS := $(wildcard Core/Inc/*.h Motion/Inc/*.h Net/Inc/*.h Safety/Inc/*.h \
                         IO/Inc/*.h Platform/Host/Src/*.h Tests/*.h)
 
-.PHONY: all test test-motion test-net test-proto test-safety test-io bench arm clean
+.PHONY: all test test-2mhz test-motion test-net test-proto test-safety test-io bench arm clean
 
 all: test bench arm
 
@@ -90,6 +93,16 @@ $(BUILD)/test_io: $(IO_HOST_SRC) $(SAFETY_HOST_SRC) $(HOST_SRC) \
 	$(HOST_CC) $(HOST_FLAGS) $(SAFETY_INC) $(IO_INC) $(filter-out %.h,$^) -o $@
 
 test: test-motion test-safety test-io test-net test-proto
+
+# The same host suite rebuilt at the original 2 MHz per-axis ceiling (4 MHz
+# tick), in its own build directory so it never clobbers or reuses the
+# default-configuration binaries. Every rate/duration in the tests is
+# expressed relative to the configured ceiling, so this must pass too: it is
+# the guard against the 1 MHz ceiling tests passing only because of what the
+# ceiling happens to be. (Not part of `make test`: the shipped configuration
+# is the 1 MHz one.)
+test-2mhz:
+	$(MAKE) BUILD=build_2mhz HOST_EXTRA=-DMOTION_STEP_RATE_MAX_HZ=2000000u test
 
 test-motion: $(BUILD)/test_stepgen
 	@./$(BUILD)/test_stepgen
@@ -160,7 +173,7 @@ arm: | $(BUILD)
 	@arm-none-eabi-size -t $(BUILD)/arm/*.o | tail -1
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf $(BUILD) build_2mhz
 
 # ------------------------------------------------------------ firmware ----
 # Whole-image verification build: compiles and links everything, including
