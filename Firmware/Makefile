@@ -60,7 +60,7 @@ IO_HOST_SRC := $(IO_SRC) Platform/Host/Src/io_port_sim.c
 HOST_HDRS := $(wildcard Core/Inc/*.h Motion/Inc/*.h Net/Inc/*.h Safety/Inc/*.h \
                         IO/Inc/*.h Platform/Host/Src/*.h Tests/*.h)
 
-.PHONY: all test test-2mhz test-motion test-net test-proto test-safety test-io bench arm clean
+.PHONY: all test test-arm test-2mhz test-motion test-net test-proto test-safety test-io bench arm clean
 
 all: test bench arm
 
@@ -171,6 +171,56 @@ arm: | $(BUILD)
 	  $(ARM_CC) $(ARM_FLAGS) $(ARM_NET_INC) -c $$f -o $$o || exit 1; \
 	done
 	@arm-none-eabi-size -t $(BUILD)/arm/*.o | tail -1
+
+# ------------------------------------------------------------ test-arm ----
+# Bit-exact equivalence of emit_run()'s two loops (single-asm-block Cortex-M4
+# path vs portable C reference) on a Cortex-M4 model. The REAL stepgen_core.c
+# is built twice - as is, and with -DSTEPGEN_NO_ASM with its global symbols
+# renamed by `objcopy --redefine-syms` - and Tests/test_emit_arm.c drives
+# both through identical segment streams under qemu-arm -cpu cortex-m4
+# (semihosting via rdimon for output/exit). Built at -Og (CubeIDE Debug) and
+# -Os (CubeIDE Release); the asm loop is level-independent, but the
+# surrounding code is not.
+#
+# Needs arm-none-eabi-gcc/objcopy/nm, the rdimon specs and qemu-arm; if any
+# is missing the target says so and SKIPS (exit 0) rather than failing, so
+# `make test-arm` is safe in environments without the ARM toolchain. A skip
+# is NOT a pass: check for "PASS" in the output.
+ARMEQ_DIR   := $(BUILD)/arm_eq
+ARMEQ_FLAGS := -std=c11 -g -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 \
+               -mfloat-abi=hard -ffunction-sections -fdata-sections \
+               $(WARN) $(MOTION_INC) -ITests
+ARMEQ_LEVELS := g s
+
+test-arm: | $(BUILD)
+	@missing=""; \
+	for t in $(ARM_CC) arm-none-eabi-objcopy arm-none-eabi-nm qemu-arm; do \
+	  command -v $$t >/dev/null 2>&1 || missing="$$missing $$t"; \
+	done; \
+	if [ -n "$$missing" ]; then \
+	  echo "test-arm: SKIPPED (not a pass) - missing:$$missing"; exit 0; \
+	fi; \
+	mkdir -p $(ARMEQ_DIR); \
+	for lvl in $(ARMEQ_LEVELS); do \
+	  d=$(ARMEQ_DIR)/$$lvl; mkdir -p $$d; \
+	  $(ARM_CC) $(ARMEQ_FLAGS) -O$$lvl -c Motion/Src/stepgen_core.c -o $$d/core_asm.o || exit 1; \
+	  $(ARM_CC) $(ARMEQ_FLAGS) -O$$lvl -DSTEPGEN_NO_ASM -c Motion/Src/stepgen_core.c -o $$d/core_ref.o || exit 1; \
+	  arm-none-eabi-nm --defined-only -g $$d/core_ref.o | awk '{print $$3" ref_"$$3}' > $$d/rename.txt; \
+	  arm-none-eabi-objcopy --redefine-syms=$$d/rename.txt $$d/core_ref.o || exit 1; \
+	  $(ARM_CC) $(ARMEQ_FLAGS) -O$$lvl -c Motion/Src/motion_segment_queue.c -o $$d/msq.o || exit 1; \
+	  $(ARM_CC) $(ARMEQ_FLAGS) -O$$lvl -c Tests/test_emit_arm.c -o $$d/test.o || exit 1; \
+	  $(ARM_CC) -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard \
+	      --specs=rdimon.specs -Wl,--gc-sections $$d/test.o $$d/core_asm.o $$d/core_ref.o $$d/msq.o \
+	      -o $$d/test_emit_arm.elf || { echo "test-arm: SKIPPED (not a pass) - rdimon link failed"; exit 0; }; \
+	  arm-none-eabi-objdump -d $$d/core_asm.o | grep -q 'movw.*#63488' \
+	    || { echo "test-arm: FAIL - the asm path is not active in core_asm.o"; exit 1; }; \
+	  if arm-none-eabi-objdump -d $$d/core_ref.o | grep -q 'movw.*#63488'; then \
+	    echo "test-arm: FAIL - the reference build contains the asm path"; exit 1; fi; \
+	  echo "== -O$$lvl"; \
+	  out=$$(qemu-arm -cpu cortex-m4 $$d/test_emit_arm.elf) || { echo "$$out"; echo "test-arm: FAIL"; exit 1; }; \
+	  echo "$$out"; \
+	  echo "$$out" | grep -q '^PASS$$' || { echo "test-arm: FAIL"; exit 1; }; \
+	done
 
 clean:
 	rm -rf $(BUILD) build_2mhz
