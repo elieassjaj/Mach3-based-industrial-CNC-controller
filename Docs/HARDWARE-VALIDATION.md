@@ -320,6 +320,19 @@ enters `FAULT` with
 
 This is a safety test: a stale replay is uncommanded machine motion.
 
+> **Observed on the board (2026-12-16, as reported), during HV-10:** with the
+> CPU halted by the debugger, STEP kept running for minutes — circular DMA
+> replays the last ring contents with no CPU involved. On resume the refill
+> ISR saw the missed half-transfers, the engine went to `FAULT`, and STEP
+> stopped. So the detection works, but it can only act when the CPU runs
+> again: **while the CPU is stalled for any reason (debugger halt, a hung
+> ISR, a hard fault) stale STEP words keep reaching the pins**, and the
+> "no stale replay may reach the pins" criterion above cannot be met by
+> software during the stall itself. This is an architectural property of
+> DMA-driven STEP, not a bug of one build; whether it needs a hardware
+> mitigation (an independent watchdog that stops TIM8/EN, or a driver-side
+> timeout) is an owner decision. No watchdog exists in the firmware today.
+
 ### HV-17 — Command-stream pause holds position with drives live
 
 The counterpart to HV-16, and the one that is easy to get backwards.
@@ -894,7 +907,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-04 Refill cost — **OBSOLETE** (4 MHz tick) | **FAIL** (provisional, Debug builds only) — *obsolete: different configuration* | `fill_cycles_max` **17 555** cycles (81.6 % of 21 504) at -Og, 5 axes at 2 MHz, 60 s; **21 029** (97.8 %) at -O0, 30 s | 2026-11-12 (as reported) | Taken at the original 2 MHz ceiling / 4 MHz tick; criterion was ≤ 10 752 (50 %). No underrun while the stimulus was being fed. Kept as history and as the calibration point for the current estimates; it is not evidence about the current configuration. |
 | HV-05 E-STOP path | **PASS** (self-test) | **51** cycles (budget < 84), interrupts masked during the measurement | 2026-12-16 (as reported) | Register-write cost of `stepgen_port_emergency_stop()` only. A first run at `9702c90` read 8716 because an ISR landed inside the window. Not an E-STOP latency figure (that is HV-18). |
 | HV-06 EN polarity | **PASS** (self-test) | `measured` = 0 | 2026-12-16 (as reported) | `PD15` was never at the enabled level at boot (default `CNC_EN_ACTIVE_HIGH`=0). |
-| HV-10 1 axis @ 1 MHz | NOT RUN | — | — | Expect 1 µs period, 500 ns high / 500 ns low |
+| HV-10 1 axis @ 1 MHz | **PASS** (as reported) | STEP_X (PA8): 1 MHz; high 490–500 ns, low 490–500 ns; no ringing or overshoot of note with a 20 cm jumper lead as probe ground | 2026-12-16 | Build `8e64c7e`, `call stepgen_stim_max_rate(1, 10)`, driver removed. Not reported: instrument, counter gate time/resolution, capture. **Observation (not part of HV-10):** after the `call` returned the CPU stayed halted by the debugger and PA8 kept toggling at 1 MHz for minutes — the DMA replays the last ring while no refill runs. On resume the engine entered `FAULT` and STEP stopped. See HV-16. |
 | HV-11 3 axes @ 1 MHz | NOT RUN | — | — | **The §30 requirement** (1 MHz for this variant, ADR-017) |
 | HV-12 5 axes @ 1 MHz | NOT RUN | — | — | Beyond requirement |
 | HV-13 Mixed rates | NOT RUN | — | — | 1 000 000 / 999 999 / 500 000 / 333 334 / 166 665 Hz |
