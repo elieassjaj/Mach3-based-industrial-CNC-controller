@@ -78,21 +78,22 @@ def load_vcd(path):
                             num, unit = q[0], q[1]
                         scale = float(num) * _UNIT[unit]
                 continue
-            if line[0] == "#":
-                t = int(line[1:]) * scale
-                if t0 is None:
-                    t0 = t
-                tlast = t
-                continue
-            if line[0] in "01" and line[1:] in ids:
-                c = ids[line[1:]]
-                v = int(line[0])
-                if c in state and t is not None:
-                    if state[c] == 0 and v == 1:
-                        rise[c].append(t)
-                    elif state[c] == 1 and v == 0:
-                        fall[c].append(t)
-                state[c] = v
+            # libsigrok writes "#<time>  <v><id> <v><id> ..." on one line.
+            for tok in line.split():
+                if tok[0] == "#":
+                    t = int(tok[1:]) * scale
+                    if t0 is None:
+                        t0 = t
+                    tlast = t
+                elif tok[0] in "01" and tok[1:] in ids:
+                    c = ids[tok[1:]]
+                    v = int(tok[0])
+                    if c in state and t is not None:
+                        if state[c] == 0 and v == 1:
+                            rise[c].append(t)
+                        elif state[c] == 1 and v == 0:
+                            fall[c].append(t)
+                    state[c] = v
     return names, rise, fall, (t0 or 0.0), tlast
 
 
@@ -140,7 +141,10 @@ def main():
         r, f = rise[c], fall[c]
         print("\n== %s ==" % names[c])
         if len(r) < 3:
-            print("  fewer than 3 rising edges (%d)" % len(r))
+            if len(r) or len(f):
+                print("  fewer than 3 rising edges (%d)" % len(r))
+            else:
+                print("  no edges (not connected / idle)")
             continue
         per = [b - x for x, b in zip(r, r[1:])]
         span = r[-1] - r[0]
