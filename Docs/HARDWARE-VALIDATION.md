@@ -94,8 +94,8 @@ peripheral reachable only through the matrix, and §10.3.16/§10.3.17 put
 `DMA_SxPAR` on the peripheral port. The Phase 1 firmware therefore uses
 `TIM8_UP → DMA2_Stream1 Ch7` (RM0090 Table 44).
 
-*Method.* Start the timebase, spin a known number of CPU cycles, confirm
-the stream's `NDTR` fell by the expected number of transfers.
+*Method.* Start the timebase, spin 250 µs of CPU cycles, confirm
+the stream's `NDTR` fell by the expected number of transfers (modulo the ring).
 
 *Pass.* Advanced by the expected count ±5%, with zero DMA errors.
 
@@ -886,7 +886,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 
 | Test | Result | Measured | Date | Notes |
 |---|---|---|---|---|
-| HV-00 STEP DMA path | NOT RUN | — | — | Settles ADR-012. At the 2 MHz tick the stream should make 2 000 transfers per millisecond (4 000 at the old tick) |
+| HV-00 STEP DMA path | NOT RUN | — | — | Settles ADR-012. At the 2 MHz tick the stream should make 500 transfers in the 250 µs window (the window is 250 µs, not 1 ms: 2 000 transfers/ms would wrap the 1024-word circular ring and read back as 976) |
 | HV-01 BSRR priority | NOT RUN | — | — | |
 | HV-02 Tick frequency | NOT RUN | — | — | Expect `TIM8_CLK/(ARR+1)` = 2 000 000, ARR = 83 |
 | HV-03 SRAM2 placement | **PASS (static)** | `0x2001C000`–`0x2001D000` | 2026-09-16 | Confirmed in the linked map; re-confirm at runtime on target. Static result, not a hardware measurement; the VET6 retarget (512 KB flash linker script) keeps `.stepgen_ram` at the same address in the link map (checked by `make firmware`, not on target) |

@@ -39,12 +39,17 @@ static void spin_cycles(uint32_t n)
  * ---------------------------------------------------------------------- */
 static void hv00_dma_path(void)
 {
+    /* NDTR counts a CIRCULAR ring, so the difference is only meaningful
+     * modulo STEPGEN_RING_TICKS. The window is therefore 250 us, not 1 ms:
+     * at the 2 MHz tick 1 ms is 2000 transfers, which wraps the 1024-word
+     * ring and reads back as 2000 - 1024 = 976 (a false FAIL, seen on the
+     * first board run). 250 us is 500 transfers, comfortably inside the ring. */
     const uint32_t tick_hz = stepgen_port_get_tick_hz();
-    const uint32_t expect  = tick_hz / 1000u;     /* transfers in 1 ms */
+    const uint32_t expect  = tick_hz / 4000u;     /* transfers in 250 us */
 
     stepgen_port_start();
     const uint32_t before = stepgen_port_ndtr();
-    spin_cycles(STEPGEN_TIM_CLK_HZ / 1000u);
+    spin_cycles(STEPGEN_TIM_CLK_HZ / 4000u);
     const uint32_t after  = stepgen_port_ndtr();
     stepgen_port_stop();
 
@@ -141,9 +146,17 @@ static void hv04_refill_cost(void)
 static void hv05_estop_latency(void)
 {
     stepgen_port_start();
+    /* Interrupts masked around the measured call: any ISR that lands inside
+     * the window (Ethernet, SysTick, EXTI) is counted in DWT->CYCCNT and
+     * would be mistaken for the stop path's own cost (first board run read
+     * 8716 cycles). The ISR entry latency is a different quantity - HV-18 /
+     * ESTOP-0x measure it on a scope. */
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     const uint32_t t0 = DWT->CYCCNT;
     stepgen_port_emergency_stop();
     const uint32_t cycles = DWT->CYCCNT - t0;
+    if (primask == 0u) { __enable_irq(); }
 
     /* Must fit inside one base tick, so no STEP edge can be emitted after
      * the stop begins. */
