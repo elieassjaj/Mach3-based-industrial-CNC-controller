@@ -886,14 +886,14 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 
 | Test | Result | Measured | Date | Notes |
 |---|---|---|---|---|
-| HV-00 STEP DMA path | NOT RUN | — | — | Settles ADR-012. At the 2 MHz tick the stream should make 500 transfers in the 250 µs window (the window is 250 µs, not 1 ms: 2 000 transfers/ms would wrap the 1024-word circular ring and read back as 976) |
-| HV-01 BSRR priority | NOT RUN | — | — | |
-| HV-02 Tick frequency | NOT RUN | — | — | Expect `TIM8_CLK/(ARR+1)` = 2 000 000, ARR = 83 |
-| HV-03 SRAM2 placement | **PASS (static)** | `0x2001C000`–`0x2001D000` | 2026-09-16 | Confirmed in the linked map; re-confirm at runtime on target. Static result, not a hardware measurement; the VET6 retarget (512 KB flash linker script) keeps `.stepgen_ram` at the same address in the link map (checked by `make firmware`, not on target) |
+| HV-00 STEP DMA path | **PASS** (self-test) | NDTR advanced **500** in 250 µs (expected 500), 0 DMA errors | 2026-12-16 (as reported) | Board, build `6310b43`, 2 MHz tick. Settles ADR-012 empirically for DMA2/TIM8. Value read from `s_res` over SWD, not stored as a capture. (A first run at `9702c90` read 976 — a test bug: 2000 transfers/ms wrap the 1024-word ring.) |
+| HV-01 BSRR priority | **PASS** (self-test) | `ODR` set = reset-pass mask (7936 = 0x1F00) | 2026-12-16 (as reported) | Board, build `6310b43`. |
+| HV-02 Tick frequency | **PASS** (self-test) | 2 000 000 Hz, ARR = 83 | 2026-12-16 (as reported) | Computed from the timer clock constant and ARR; does not independently measure the real clock — HV-10 on a scope does. |
+| HV-03 SRAM2 placement | **PASS** (self-test, on target) | ring at `0x2001C000` (536 985 600) | 2026-12-16 (as reported) | Runtime confirmation on the board; supersedes the static-map-only result. |
 | HV-04 Refill cost | **NOT RUN** (current configuration) | — | — | Deadline now 43 008 cycles; criterion `fill_cycles_max` < 21 504 (50 %) at **both** Debug (`-Og`) and Release (`-Os`). Estimates only, not results: ≈ 9.4–10.5 k with the asm `emit_run`, ≈ 17.7–19.7 k with the C loop. Read with `print 'stepgen.c'::g_fill_cycles_max` after a debugger `call stepgen_stim_max_rate(5, N)`. RISK-1 stays open until this is measured. |
 | HV-04 Refill cost — **OBSOLETE** (4 MHz tick) | **FAIL** (provisional, Debug builds only) — *obsolete: different configuration* | `fill_cycles_max` **17 555** cycles (81.6 % of 21 504) at -Og, 5 axes at 2 MHz, 60 s; **21 029** (97.8 %) at -O0, 30 s | 2026-11-12 (as reported) | Taken at the original 2 MHz ceiling / 4 MHz tick; criterion was ≤ 10 752 (50 %). No underrun while the stimulus was being fed. Kept as history and as the calibration point for the current estimates; it is not evidence about the current configuration. |
-| HV-05 E-STOP path | NOT RUN | — | — | Budget < 84 cycles (one 2 MHz tick) |
-| HV-06 EN polarity | NOT RUN | — | — | `CNC_EN_ACTIVE_HIGH` vs board pull and CubeMX PD15 level |
+| HV-05 E-STOP path | **PASS** (self-test) | **51** cycles (budget < 84), interrupts masked during the measurement | 2026-12-16 (as reported) | Register-write cost of `stepgen_port_emergency_stop()` only. A first run at `9702c90` read 8716 because an ISR landed inside the window. Not an E-STOP latency figure (that is HV-18). |
+| HV-06 EN polarity | **PASS** (self-test) | `measured` = 0 | 2026-12-16 (as reported) | `PD15` was never at the enabled level at boot (default `CNC_EN_ACTIVE_HIGH`=0). |
 | HV-10 1 axis @ 1 MHz | NOT RUN | — | — | Expect 1 µs period, 500 ns high / 500 ns low |
 | HV-11 3 axes @ 1 MHz | NOT RUN | — | — | **The §30 requirement** (1 MHz for this variant, ADR-017) |
 | HV-12 5 axes @ 1 MHz | NOT RUN | — | — | Beyond requirement |
