@@ -120,6 +120,9 @@ def main():
     ap.add_argument("csv")
     ap.add_argument("--names", default="")
     ap.add_argument("--expect-hz", type=float, default=None)
+    ap.add_argument("--bin", type=float, default=1.0,
+                    help="bin width in seconds for the rising-edge histogram "
+                         "(0 = off)")
     a = ap.parse_args()
 
     if a.csv.lower().endswith(".vcd"):
@@ -152,6 +155,15 @@ def main():
         med = statistics.median(per)
         long_n = sum(1 for p in per if p > 1.5 * med)
         print("  rising edges        : %d" % len(r))
+        print("  first/last rising   : %.6f s / %.6f s  (train length %.6f s)"
+              % (r[0], r[-1], r[-1] - r[0]))
+        if a.bin > 0:
+            bins = {}
+            for t in r:
+                k = int((t - r[0]) / a.bin)
+                bins[k] = bins.get(k, 0) + 1
+            print("  rising edges per %.3g s bin from the first edge: %s"
+                  % (a.bin, ", ".join("%d" % bins[k] for k in sorted(bins))))
         print("  mean frequency      : %.1f Hz" % freq)
         if a.expect_hz:
             print("  deviation           : %+.1f Hz (%+.4f %%)"
