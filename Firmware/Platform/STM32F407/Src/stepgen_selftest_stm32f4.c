@@ -200,9 +200,24 @@ static void hv06_en_polarity(void)
 
 /* ---------------------------------------------------------------------- */
 
+/* The stimulus functions are only ever `call`ed from a debugger, so nothing
+ * references them and --gc-sections would drop them ("No symbol
+ * stepgen_stim_max_rate in current context"). This table references them and
+ * is itself read by stepgen_selftest_run_all(), so they stay in any image
+ * that carries the self-test (CNC_RUN_SELFTEST_AT_BOOT=1). */
+static const uintptr_t s_stim_keep[] = {
+    (uintptr_t)&stepgen_stim_max_rate,
+    (uintptr_t)&stepgen_stim_dir_reversal,
+    (uintptr_t)&stepgen_stim_mixed_rates,
+};
+
 bool stepgen_selftest_run_all(void)
 {
     memset(s_res, 0, sizeof(s_res));
+    /* Keep s_stim_keep (and so the stimuli) alive; never true. */
+    if (s_stim_keep[0] == 0u && s_stim_keep[1] == 0u && s_stim_keep[2] == 0u) {
+        return false;
+    }
 
     /* First, before any test drives the pins: it reads the boot state. */
     hv06_en_polarity();
