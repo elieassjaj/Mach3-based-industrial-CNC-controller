@@ -294,8 +294,13 @@ Recorded because both were silent-wrong-motion bugs, not build errors.
 
 ### RISK-1 — Refill CPU cost (STEP-DMA refill budget)
 
-**Status: OPEN — mitigated by design changes, NOT yet measured on the new
-configuration.**
+**Status: HV-04 PASSED on the board (2026-12-16, as reported); RISK-1 stays
+OPEN only for the load-dependent part.** Measured `fill_cycles_max`, 5 axes at
+the 1 MHz ceiling, 2 MHz tick, single-asm `emit_run`: **9 539 cycles at `-Og`
+(22.2 % of 43 008) and 9 337 at `-Os` (21.7 %)**, against a criterion of
+< 21 504; no underrun, engine `RUNNING`. Not yet shown: the same margin with
+Ethernet traffic and input interrupts competing (HV-15, HV-43). The text below
+is the pre-measurement analysis and estimates, kept as the record.
 
 *What happened.* The original analysis (kept below) estimated ~60-70 % duty
 at the 2 MHz ceiling / 4 MHz tick and expected HV-04 to fail the 50 %
