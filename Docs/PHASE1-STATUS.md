@@ -298,7 +298,7 @@ Recorded because both were silent-wrong-motion bugs, not build errors.
 OPEN only for the load-dependent part.** Measured `fill_cycles_max`, 5 axes at
 the 1 MHz ceiling, 2 MHz tick, single-asm `emit_run`: **9 539 cycles at `-Og`
 (22.2 % of 43 008) and 9 337 at `-Os` (21.7 %)**, against a criterion of
-< 21 504; no underrun, engine `RUNNING`. Not yet shown: the same margin with
+< 21 504; no underrun, engine `RUNNING`. Later runs (2026-12-17, as reported): 9 206 (3 axes, 60 s) and 9 700 (5 axes, 10 s, 22.6 %), no underrun, engine `READY` after the stimulus returned. Not yet shown: the same margin with
 Ethernet traffic and input interrupts competing (HV-15, HV-43). The text below
 is the pre-measurement analysis and estimates, kept as the record.
 
