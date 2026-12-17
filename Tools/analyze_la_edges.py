@@ -115,7 +115,8 @@ def ns(x):
     return "%.1f ns" % (x * 1e9)
 
 
-def stream_vcd(path, names_arg, expect_hz, binw):
+def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
+               duration=None, guard=3):
     """Constant-memory analysis for captures too long to hold every edge in
     RAM (60 s at 1 MHz is ~360 M transitions). Same quantities as the normal
     mode, except: the "long period" test uses the nominal period (needs
@@ -124,7 +125,10 @@ def stream_vcd(path, names_arg, expect_hz, binw):
     extremes, missing-pulse count and the per-bin histogram are exact."""
     if not expect_hz:
         sys.exit("--stream needs --expect-hz")
-    nominal = 1.0 / expect_hz
+    # One rate for every channel, or a comma list (HV-13: one per channel,
+    # 0 = channel not driven).
+    rates = expect_hz if isinstance(expect_hz, list) else None
+    mixed = rates is not None
     scale = 1e-9
     ids, names, buf = {}, [], []
     st = {}
@@ -153,6 +157,16 @@ def stream_vcd(path, names_arg, expect_hz, binw):
         for i, n in enumerate((names_arg.split(",") if names_arg else [])):
             if i < nch:
                 names[i] = n
+        if mixed:
+            rates = (rates + [0.0] * nch)[:nch]
+        else:
+            rates = [expect_hz] * nch
+        nom = [1.0 / r if r else 1.0 for r in rates]
+        # A real miss is a period of 2x nominal. A 1.5x period can occur
+        # legitimately on a rate just below the ceiling (HV-13), so the mixed
+        # mode flags only > 1.75x.
+        gapk = 1.75 if mixed else 1.5
+        nominal = nom[0]
         lvl = [None] * nch
         last_rise = [None] * nch
         last_fall = [None] * nch
@@ -173,7 +187,6 @@ def stream_vcd(path, names_arg, expect_hz, binw):
         smax = [-1e9] * nch
         t = t0 = None
         tlast = 0.0
-        half = nominal / 2
         for line in f:
             for tok in line.split():
                 c0 = tok[0]
@@ -205,7 +218,7 @@ def stream_vcd(path, names_arg, expect_hz, binw):
                                 pmin[c] = p
                             if p > pmax[c]:
                                 pmax[c] = p
-                            if p > 1.5 * nominal:
+                            if p > gapk * nom[c]:
                                 longp[c] += 1
                         lf = last_fall[c]
                         if lf is not None:
@@ -220,7 +233,7 @@ def stream_vcd(path, names_arg, expect_hz, binw):
                             k = int((t - first_rise[c]) / binw)
                             bins[c][k] = bins[c].get(k, 0) + 1
                         if c > 0 and last_rise[0] is not None:
-                            d = (t - last_rise[0] + half) % nominal - half
+                            d = (t - last_rise[0] + nom[0] / 2) % nom[0] - nom[0] / 2
                             if d < smin[c]:
                                 smin[c] = d
                             if d > smax[c]:
@@ -252,17 +265,28 @@ def stream_vcd(path, names_arg, expect_hz, binw):
             print("  rising edges per %.3g s bin from the first edge: %s"
                   % (binw, ", ".join("%d" % b[k] for k in sorted(b))))
         print("  mean frequency      : %.1f Hz" % freq)
-        print("  deviation           : %+.1f Hz (%+.4f %%)"
-              % (freq - expect_hz, (freq / expect_hz - 1) * 100))
+        if rates[c]:
+            print("  deviation           : %+.1f Hz (%+.4f %%) vs %.0f Hz"
+                  % (freq - rates[c], (freq / rates[c] - 1) * 100, rates[c]))
+        if tick_hz and duration and rates[c]:
+            q = rates[c] / tick_hz * 4294967296.0
+            inc = int(q + 0.5)
+            exp_n = (inc * (int(tick_hz * duration) - guard)) >> 32
+            ok = cnt[c] == exp_n
+            print("  expected count      : %d  (inc %d, D %d ticks, guard %d)"
+                  % (exp_n, inc, int(tick_hz * duration), guard))
+            print("  count check         : %s (measured %d, difference %+d)"
+                  % ("MATCH" if ok else "MISMATCH", cnt[c], cnt[c] - exp_n))
         print("  period min/mean/max : %s / %s / %s"
               % (ns(pmin[c]), ns(pmean[c]), ns(pmax[c])))
         print("  period stddev       : %s" % ns(sd))
-        print("  periods > 1.5x nom. : %d  (missing pulses if > 0)" % longp[c])
+        print("  periods > %.2fx nom. : %d  (missing pulses if > 0)"
+              % (gapk, longp[c]))
         if hmax[c] > 0:
             print("  high width min/max  : %s / %s" % (ns(hmin[c]), ns(hmax[c])))
         if lmax[c] > 0:
             print("  low  width min/max  : %s / %s" % (ns(lmin[c]), ns(lmax[c])))
-    if nch > 1:
+    if nch > 1 and not mixed:
         print("\n== skew of rising edges vs %s (modulo one period) =="
               % names[0])
         for c in range(1, nch):
@@ -275,7 +299,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("csv")
     ap.add_argument("--names", default="")
-    ap.add_argument("--expect-hz", type=float, default=None)
+    ap.add_argument("--expect-hz", default=None,
+                    help="nominal rate in Hz; with --stream a comma list gives "
+                         "one rate per channel (0 = not driven)")
+    ap.add_argument("--tick-hz", type=float, default=None,
+                    help="stepgen tick (2000000); with --duration and --guard "
+                         "the exact expected count of each channel is checked")
+    ap.add_argument("--duration", type=float, default=None,
+                    help="stimulus length in seconds")
+    ap.add_argument("--guard", type=int, default=3,
+                    help="STEPGEN_DIR_GUARD_TICKS (default 3)")
     ap.add_argument("--bin", type=float, default=1.0,
                     help="bin width in seconds for the rising-edge histogram "
                          "(0 = off)")
@@ -283,10 +316,16 @@ def main():
                     help="constant-memory mode for very long VCD captures "
                          "(needs --expect-hz)")
     a = ap.parse_args()
+    if a.expect_hz is not None:
+        parts = [float(x) for x in a.expect_hz.split(",")]
+        a.expect_hz = parts if len(parts) > 1 else parts[0]
 
     if a.stream:
-        stream_vcd(a.csv, a.names, a.expect_hz, a.bin)
+        stream_vcd(a.csv, a.names, a.expect_hz, a.bin, a.tick_hz,
+                   a.duration, a.guard)
         return
+    if isinstance(a.expect_hz, list):
+        sys.exit("a comma list of rates needs --stream")
 
     if a.csv.lower().endswith(".vcd"):
         vnames, rise, fall, t0, t1 = load_vcd(a.csv)
