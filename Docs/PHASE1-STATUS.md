@@ -27,7 +27,7 @@ plugin (Phase 4), integration (Phase 5).
 | STM32F407 hardware port | Implemented, cross-compiles clean for Cortex-M4F |
 | On-target self-tests | Implemented, **NOT RUN** (no hardware in this environment) |
 | Waveform validation plan | `Docs/HARDWARE-VALIDATION.md`, **NOT RUN** |
-| 1 MHz / 3-axis compliance (variant; 2 MHz originally) | **NOT CLAIMED** — requires HV-11 on real hardware |
+| 1 MHz / 3-axis compliance (variant; 2 MHz originally) | **HV-11 PASS as reported (2026-12-17)** on the bench: 3 axes, 60 s, 59,999,998 edges each = `pos_output`, no missing pulse, no Ethernet traffic, no motors. **Not** claimed under Ethernet load (HV-15) or for the jitter limit |
 | Documentation sync | ADR-012 added; MOTION-ENGINE.md §33 updated |
 | Full firmware build | **Links clean** — 84 KB flash (8.2%), SRAM1 36.7%, SRAM2 25% |
 | ADR-012 (TIM2/DMA1 → TIM8/DMA2) | **RESOLVED** — `.ioc` updated by the project owner and verified; no blocking issues remain |
@@ -506,7 +506,7 @@ Per the instruction not to resolve contradictions silently:
 | Assumptions, blockers, risks reported | Done — this document |
 | Frozen DMA path contradiction resolved | Done — ADR-012 accepted, `.ioc` updated and verified (§2) |
 | Integrated into the CubeIDE project, full firmware links | Done (§3b) |
-| **1 MHz / 3-axis behaviour (variant; 2 MHz originally) measured on hardware** | **NOT DONE — HV-11 is the gate** |
+| **1 MHz / 3-axis behaviour (variant; 2 MHz originally) measured on hardware** | **DONE for the unloaded bench (HV-11, 60 s, as reported)** — see `Docs/HARDWARE-VALIDATION.md` §6. Still open: HV-15 (Ethernet load), jitter/skew (a 62.5 ns sample does not resolve them) |
 | **CPU headroom measured** | **NOT DONE on the current configuration — HV-04; see RISK-1.** One earlier measurement at the 4 MHz tick (FAIL) is obsolete |
 
 Phase 1 is complete as an implementation and verification-infrastructure

@@ -349,7 +349,7 @@ These values match ADR-004 and ADR-005 in `Docs/FIRMWARE-ARCHITECTURE.md`, as co
 
 Listed so they are not mistaken for working functionality:
 
-- **Nothing above has been confirmed on hardware.** Every claim is from source, the linker map and host tests. The 1 MHz three-axis requirement of this variant (HV-11) and the Ethernet timing-isolation requirement (HV-15) are both unmeasured, and `Docs/MOTION-ENGINE.md` Rule 8 forbids claiming either until they are.
+- **Nothing above has been confirmed on hardware.** Every claim is from source, the linker map and host tests. The Ethernet timing-isolation requirement (HV-15) is unmeasured, and `Docs/MOTION-ENGINE.md` Rule 8 forbids claiming it until it is. The 1 MHz three-axis requirement of this variant (HV-11) has been measured on the bench (60 s, exact pulse counts, as reported, no Ethernet load, no motors); that result is not a claim about motion under load.
 - The spindle PWM period is `PSC=0`/`ARR=8399` at runtime, not the `.ioc`'s `PSC=83`/`ARR=99`: identical 10.000 kHz, 8400 duty steps instead of 100 (ADR-016). The port re-applies it at boot, so a regeneration cannot revert it, and HV-51 reads it back.
 - The LED drive polarity (`CNC_LED_ACTIVE_HIGH` = 1) is **confirmed active high for the prototype** by `prototype_test/prototype_sch.pdf`. The final PCB must keep it, or HV-55 will show otherwise.
 - No Mach3 integration: the UDP and protocol layers exist (Phase 3) but nothing on the PC side speaks to them except `Tools/c5p1.py`.
@@ -551,7 +551,7 @@ This repository is intended to be developed with AI assistance. The following ru
 | Mach3 host-side plugin | Not started — and now the only thing left. Its obligations are recorded in [`Docs/MACH3-INTERFACE.md`](Docs/MACH3-INTERFACE.md) §8 and §9 |
 | Final UDP application protocol | **C5P1 v1 on UDP 55010** — specified in [`Docs/PROTOCOL.md`](Docs/PROTOCOL.md), implemented and host-tested (ADR-014) |
 | PC-side test client | `Tools/c5p1.py` — drives the controller without Mach3; verified byte-for-byte against the firmware codec |
-| Verified 3-axis @ 1 MHz performance (variant; 2 MHz originally) | **Not validated** — requires HV-11 on real hardware; explicitly not claimed |
+| Verified 3-axis @ 1 MHz performance (variant; 2 MHz originally) | **HV-11 PASS as reported** (bench, 60 s, 59,999,998 pulses per axis = `pos_output`, no missing pulse). Not validated under Ethernet load (HV-15) or with motors |
 | Motion timing under Ethernet load | **Not validated** — HV-15, the empirical form of the project's central rule. Runnable now that Phase 2 exists; needs the board |
 | Production-ready firmware | Not yet complete |
 
