@@ -115,6 +115,162 @@ def ns(x):
     return "%.1f ns" % (x * 1e9)
 
 
+def stream_vcd(path, names_arg, expect_hz, binw):
+    """Constant-memory analysis for captures too long to hold every edge in
+    RAM (60 s at 1 MHz is ~360 M transitions). Same quantities as the normal
+    mode, except: the "long period" test uses the nominal period (needs
+    --expect-hz), the median is not computed, and the skew is taken modulo
+    one period against channel 0. Edge counting, frequency, period/width
+    extremes, missing-pulse count and the per-bin histogram are exact."""
+    if not expect_hz:
+        sys.exit("--stream needs --expect-hz")
+    nominal = 1.0 / expect_hz
+    scale = 1e-9
+    ids, names, buf = {}, [], []
+    st = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            buf.append(line)
+            if line.startswith("$var"):
+                q = line.split()
+                ids[q[3]] = len(names)
+                names.append(q[4])
+            elif line.startswith("$enddefinitions"):
+                txt = " ".join(buf)
+                if "$timescale" in txt:
+                    q = txt.split("$timescale")[1].split("$end")[0].split()
+                    if len(q) == 1:
+                        num = "".join(ch for ch in q[0] if ch.isdigit())
+                        unit = q[0][len(num):]
+                    else:
+                        num, unit = q[0], q[1]
+                    scale = float(num) * _UNIT[unit]
+                break
+        nch = len(names)
+        for i, n in enumerate((names_arg.split(",") if names_arg else [])):
+            if i < nch:
+                names[i] = n
+        lvl = [None] * nch
+        last_rise = [None] * nch
+        last_fall = [None] * nch
+        first_rise = [None] * nch
+        cnt = [0] * nch
+        pmin = [1e9] * nch
+        pmax = [0.0] * nch
+        pmean = [0.0] * nch
+        pm2 = [0.0] * nch
+        pn = [0] * nch
+        longp = [0] * nch
+        hmin = [1e9] * nch
+        hmax = [0.0] * nch
+        lmin = [1e9] * nch
+        lmax = [0.0] * nch
+        bins = [dict() for _ in range(nch)]
+        smin = [1e9] * nch
+        smax = [-1e9] * nch
+        t = t0 = None
+        tlast = 0.0
+        half = nominal / 2
+        for line in f:
+            for tok in line.split():
+                c0 = tok[0]
+                if c0 == "#":
+                    t = int(tok[1:]) * scale
+                    if t0 is None:
+                        t0 = t
+                    tlast = t
+                elif c0 == "0" or c0 == "1":
+                    c = ids.get(tok[1:])
+                    if c is None:
+                        continue
+                    v = 1 if c0 == "1" else 0
+                    old = lvl[c]
+                    lvl[c] = v
+                    if old is None or old == v or t is None:
+                        continue
+                    if v == 1:
+                        lr = last_rise[c]
+                        if first_rise[c] is None:
+                            first_rise[c] = t
+                        if lr is not None:
+                            p = t - lr
+                            pn[c] += 1
+                            d = p - pmean[c]
+                            pmean[c] += d / pn[c]
+                            pm2[c] += d * (p - pmean[c])
+                            if p < pmin[c]:
+                                pmin[c] = p
+                            if p > pmax[c]:
+                                pmax[c] = p
+                            if p > 1.5 * nominal:
+                                longp[c] += 1
+                        lf = last_fall[c]
+                        if lf is not None:
+                            w = t - lf
+                            if w < lmin[c]:
+                                lmin[c] = w
+                            if w > lmax[c]:
+                                lmax[c] = w
+                        last_rise[c] = t
+                        cnt[c] += 1
+                        if binw > 0:
+                            k = int((t - first_rise[c]) / binw)
+                            bins[c][k] = bins[c].get(k, 0) + 1
+                        if c > 0 and last_rise[0] is not None:
+                            d = (t - last_rise[0] + half) % nominal - half
+                            if d < smin[c]:
+                                smin[c] = d
+                            if d > smax[c]:
+                                smax[c] = d
+                    else:
+                        lr = last_rise[c]
+                        if lr is not None:
+                            w = t - lr
+                            if w < hmin[c]:
+                                hmin[c] = w
+                            if w > hmax[c]:
+                                hmax[c] = w
+                        last_fall[c] = t
+    print("capture: %.6f s (streaming mode)" % (tlast - (t0 or 0.0)))
+    for c in range(nch):
+        print("\n== %s ==" % names[c])
+        if cnt[c] < 3:
+            print("  no edges (not connected / idle)" if cnt[c] == 0
+                  else "  fewer than 3 rising edges (%d)" % cnt[c])
+            continue
+        span = last_rise[c] - first_rise[c]
+        freq = (cnt[c] - 1) / span
+        sd = (pm2[c] / pn[c]) ** 0.5
+        print("  rising edges        : %d" % cnt[c])
+        print("  first/last rising   : %.6f s / %.6f s  (train length %.6f s)"
+              % (first_rise[c], last_rise[c], span))
+        if binw > 0:
+            b = bins[c]
+            print("  rising edges per %.3g s bin from the first edge: %s"
+                  % (binw, ", ".join("%d" % b[k] for k in sorted(b))))
+        print("  mean frequency      : %.1f Hz" % freq)
+        print("  deviation           : %+.1f Hz (%+.4f %%)"
+              % (freq - expect_hz, (freq / expect_hz - 1) * 100))
+        print("  period min/mean/max : %s / %s / %s"
+              % (ns(pmin[c]), ns(pmean[c]), ns(pmax[c])))
+        print("  period stddev       : %s" % ns(sd))
+        print("  periods > 1.5x nom. : %d  (missing pulses if > 0)" % longp[c])
+        if hmax[c] > 0:
+            print("  high width min/max  : %s / %s" % (ns(hmin[c]), ns(hmax[c])))
+        if lmax[c] > 0:
+            print("  low  width min/max  : %s / %s" % (ns(lmin[c]), ns(lmax[c])))
+    if nch > 1:
+        print("\n== skew of rising edges vs %s (modulo one period) =="
+              % names[0])
+        for c in range(1, nch):
+            if cnt[c] >= 3 and smax[c] > -1e8:
+                print("  %-10s min/max: %s / %s"
+                      % (names[c], ns(smin[c]), ns(smax[c])))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("csv")
@@ -123,7 +279,14 @@ def main():
     ap.add_argument("--bin", type=float, default=1.0,
                     help="bin width in seconds for the rising-edge histogram "
                          "(0 = off)")
+    ap.add_argument("--stream", action="store_true",
+                    help="constant-memory mode for very long VCD captures "
+                         "(needs --expect-hz)")
     a = ap.parse_args()
+
+    if a.stream:
+        stream_vcd(a.csv, a.names, a.expect_hz, a.bin)
+        return
 
     if a.csv.lower().endswith(".vcd"):
         vnames, rise, fall, t0, t1 = load_vcd(a.csv)
