@@ -225,6 +225,18 @@ clock-tree error, not a generator error.
 `stepgen_status_t.pos_output`. They must agree exactly. This is the test
 that demonstrates the **minimum guaranteed capability** of §4.2.
 
+*Expected count.* Not `rate × duration` but `floor(inc × (D − g) / 2^32)`
+with `D` the queued ticks and `g = STEPGEN_DIR_GUARD_TICKS` (3): the guard
+ticks at the start of motion are reserved idle for the DIR write (ADR-006),
+once per start, not per segment. At the ceiling over 10 s (D = 20 000 000
+ticks) that is `(20 000 000 − 3) / 2` = **9 999 998**, the same figure the
+host test `test_stepgen` asserts.
+
+*Read the debugger state before or after, not during.* `stepgen_stim_*`
+now drains its queue and stops the engine before returning to the debugger
+(see the stimulus note in HV-10/HV-16 about stale replay); with an older
+build the capture contains uncounted pulses from the halted core.
+
 ### HV-12 — Five axes simultaneously at 1 MHz
 
 *Stimulus.* `stepgen_stim_max_rate(5, 60)`. Exceeds the requirement.
@@ -239,7 +251,8 @@ C/2, C/3+1, C/6−1), chosen so the relationship between axes is exercised
 at every relative phase. (The original set at the 2 MHz ceiling was
 2 000 000 / 1 999 999 / 1 000 000 / 666 667 / 333 331 Hz.)
 
-*Pass.* Each axis's edge count matches `floor(rate × duration)` exactly;
+*Pass.* Each axis's edge count matches `floor(inc × (D − g) / 2^32)` exactly
+(`inc` = `stepgen_rate_from_hz(rate)`, `g` = 3 ticks, see HV-11);
 no pulse narrower than 200 ns.
 
 ### HV-14 — DIR setup and hold (**ADR-006's margins**)
@@ -908,7 +921,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-05 E-STOP path | **PASS** (self-test) | **51** cycles (budget < 84), interrupts masked during the measurement | 2026-12-16 (as reported) | Register-write cost of `stepgen_port_emergency_stop()` only. A first run at `9702c90` read 8716 because an ISR landed inside the window. Not an E-STOP latency figure (that is HV-18). |
 | HV-06 EN polarity | **PASS** (self-test) | `measured` = 0 | 2026-12-16 (as reported) | `PD15` was never at the enabled level at boot (default `CNC_EN_ACTIVE_HIGH`=0). |
 | HV-10 1 axis @ 1 MHz | **PASS** (as reported) | STEP_X (PA8): 1 MHz; high 490–500 ns, low 490–500 ns; no ringing or overshoot of note with a 20 cm jumper lead as probe ground | 2026-12-16 | Build `8e64c7e`, `call stepgen_stim_max_rate(1, 10)`, driver removed. Not reported: instrument, counter gate time/resolution, capture. **Observation (not part of HV-10):** after the `call` returned the CPU stayed halted by the debugger and PA8 kept toggling at 1 MHz for minutes — the DMA replays the last ring while no refill runs. On resume the engine entered `FAULT` and STEP stopped. See HV-16. |
-| HV-11 3 axes @ 1 MHz | **PARTIAL** (as reported) | Logic analyser (Hantek 6022BL, libsigrok, 16 MS/s, 200 Msamples = 12.5 s), PA8–PA10 together, `stepgen_stim_max_rate(3, 10)`, run twice: **no missing pulse** (largest period 1062.5 ns, none > 1.5× median) over 10.04 M rising edges per axis; **frequency 999,956.6 Hz = −43.4 Hz (−43 ppm)** against the analyser time base, identical in both captures (so a fixed clock-ratio offset, not noise), inside the ±100 Hz criterion; per-second bins 999,956/999,957 for ten seconds; duty 50 % ± one sample (62.5 ns); X/Y/Z edges coincide within one sample. | 2026-12-17 | Build `15f3af7`. **Still open before PASS:** (1) the exact pulse count. The capture shows 10,040,061 edges against 10,000,000 requested because `stepgen_stim_*` returned ≈16 ms before the last queued segment had played (`pos_planned` 9,983,742 = 16,258 short = the 63–64-segment queue) and, with the CPU halted by the debugger, the DMA replayed the last ring: `pos_output` 9,983,230 + 111 stale rings × 512 = 10,040,062 ≈ 10,040,061 observed (inference, ±1). That is a test-code defect, not an engine fault; fixed in the stimulus functions (idle segments, drain, `stepgen_stop()`), **not yet re-measured**. (2) The −43 ppm is the analyser clock against the MCU clock and cannot be split between the two crystals; neither was calibrated. (3) Jitter and inter-axis skew are not resolved by a 62.5 ns sample (period 937.5–1062.5 ns and skew ±62.5 ns are one-sample quantisation). (4) The EN capture (PD15) showed no edges in the run; noise on it from the unshielded STEP jumper wires was reported, and with the jumpers off the line is stable (not captured). The FAULT at the end (`g_underruns`=1, `faults`=1) is the late ISR after the debugger halt: `g_underruns` was 0 when `call` returned and in the following run. |
+| HV-11 3 axes @ 1 MHz | **PASS** (as reported; 10 s run, not 60 s) | Logic analyser (Hantek 6022BL, libsigrok, 16 MS/s, 200 Msamples), PA8–PA10 together, `stepgen_stim_max_rate(3, 10)` on build `90a5bbb`: **9,999,998 rising edges on each of X, Y, Z**, equal to `pos_planned` = `pos_output` = 9,999,998 and to the expected `(20,000,000 − 3)/2`; **no missing pulse** (largest period 1062.5 ns, none > 1.5× median); per-second bins 999,956/999,957; frequency 999,956.8 Hz = **−43 ppm** against the analyser time base (inside ±0.01 %; the same −43 ppm in three captures, so a fixed clock ratio, not noise); duty 50 % ± one sample; X/Y/Z edges coincide within one sample. `g_underruns` 0, `g_state` READY, `g_core.faults` 0 after the run. | 2026-12-17 | **Not shown:** the 60 s duration of the criterion (the analyser holds 12.5 s; a 60 s run was not done); the −43 ppm cannot be split between the analyser crystal and the MCU crystal, neither calibrated; jitter and inter-axis skew are **not resolved** by a 62.5 ns sample (period 937.5–1062.5 ns and skew ±62.5 ns are one-sample quantisation, so no §20 jitter limit can be derived from this capture). History: on build `15f3af7` the same run showed 10,040,061 edges, 40,495 of them after the nominal 10 s. Cause: `stepgen_stim_*` returned ≈16 ms before the last queued segment had played (`pos_planned` 9,983,742, 16,258 short = the 63–64-segment queue) and the halted core let the DMA replay the last ring (`pos_output` 9,983,230 + 111 rings × 512 = 10,040,062, inference ±1), ending in `g_underruns`=1, `faults`=1. A test-code defect, not an engine fault; the stimulus now drains and stops the engine. PD15 capture: no edges in the run; noise from the unshielded STEP jumper wires reported on it, stable with the jumpers off (not captured). |
 | HV-12 5 axes @ 1 MHz | NOT RUN | — | — | Beyond requirement |
 | HV-13 Mixed rates | NOT RUN | — | — | 1 000 000 / 999 999 / 500 000 / 333 334 / 166 665 Hz |
 | HV-14 DIR setup/hold | NOT RUN | — | — | Validates ADR-006's `L` budget; expect setup 1 498 ns, hold ≥ 500 ns |
