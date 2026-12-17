@@ -116,7 +116,7 @@ def ns(x):
 
 
 def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
-               duration=None, guard=3):
+               duration=None, guard=3, min_width_ns=0.0):
     """Constant-memory analysis for captures too long to hold every edge in
     RAM (60 s at 1 MHz is ~360 M transitions). Same quantities as the normal
     mode, except: the "long period" test uses the nominal period (needs
@@ -128,6 +128,7 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
     # One rate for every channel, or a comma list (HV-13: one per channel,
     # 0 = channel not driven).
     rates = expect_hz if isinstance(expect_hz, list) else None
+    minw = min_width_ns * 1e-9
     mixed = rates is not None
     scale = 1e-9
     ids, names, buf = {}, [], []
@@ -185,6 +186,55 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
         bins = [dict() for _ in range(nch)]
         smin = [1e9] * nch
         smax = [-1e9] * nch
+        rawrise = [0] * nch
+        glitch = [0] * nch
+        pend = [None] * nch
+
+        def edge(c, t, v):
+            if v == 1:
+                lr = last_rise[c]
+                if first_rise[c] is None:
+                    first_rise[c] = t
+                if lr is not None:
+                    p = t - lr
+                    pn[c] += 1
+                    d = p - pmean[c]
+                    pmean[c] += d / pn[c]
+                    pm2[c] += d * (p - pmean[c])
+                    if p < pmin[c]:
+                        pmin[c] = p
+                    if p > pmax[c]:
+                        pmax[c] = p
+                    if p > gapk * nom[c]:
+                        longp[c] += 1
+                lf = last_fall[c]
+                if lf is not None:
+                    w = t - lf
+                    if w < lmin[c]:
+                        lmin[c] = w
+                    if w > lmax[c]:
+                        lmax[c] = w
+                last_rise[c] = t
+                cnt[c] += 1
+                if binw > 0:
+                    k = int((t - first_rise[c]) / binw)
+                    bins[c][k] = bins[c].get(k, 0) + 1
+                if c > 0 and last_rise[0] is not None:
+                    d = (t - last_rise[0] + nom[0] / 2) % nom[0] - nom[0] / 2
+                    if d < smin[c]:
+                        smin[c] = d
+                    if d > smax[c]:
+                        smax[c] = d
+            else:
+                lr = last_rise[c]
+                if lr is not None:
+                    w = t - lr
+                    if w < hmin[c]:
+                        hmin[c] = w
+                    if w > hmax[c]:
+                        hmax[c] = w
+                last_fall[c] = t
+
         t = t0 = None
         tlast = 0.0
         for line in f:
@@ -205,48 +255,23 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
                     if old is None or old == v or t is None:
                         continue
                     if v == 1:
-                        lr = last_rise[c]
-                        if first_rise[c] is None:
-                            first_rise[c] = t
-                        if lr is not None:
-                            p = t - lr
-                            pn[c] += 1
-                            d = p - pmean[c]
-                            pmean[c] += d / pn[c]
-                            pm2[c] += d * (p - pmean[c])
-                            if p < pmin[c]:
-                                pmin[c] = p
-                            if p > pmax[c]:
-                                pmax[c] = p
-                            if p > gapk * nom[c]:
-                                longp[c] += 1
-                        lf = last_fall[c]
-                        if lf is not None:
-                            w = t - lf
-                            if w < lmin[c]:
-                                lmin[c] = w
-                            if w > lmax[c]:
-                                lmax[c] = w
-                        last_rise[c] = t
-                        cnt[c] += 1
-                        if binw > 0:
-                            k = int((t - first_rise[c]) / binw)
-                            bins[c][k] = bins[c].get(k, 0) + 1
-                        if c > 0 and last_rise[0] is not None:
-                            d = (t - last_rise[0] + nom[0] / 2) % nom[0] - nom[0] / 2
-                            if d < smin[c]:
-                                smin[c] = d
-                            if d > smax[c]:
-                                smax[c] = d
-                    else:
-                        lr = last_rise[c]
-                        if lr is not None:
-                            w = t - lr
-                            if w < hmin[c]:
-                                hmin[c] = w
-                            if w > hmax[c]:
-                                hmax[c] = w
-                        last_fall[c] = t
+                        rawrise[c] += 1
+                    if minw <= 0:
+                        edge(c, t, v)
+                        continue
+                    # Glitch filter: a level that does not last minw is
+                    # cancelled together with the transition that reverts it.
+                    pe = pend[c]
+                    if pe is not None:
+                        if t - pe[0] < minw:
+                            pend[c] = None
+                            glitch[c] += 1
+                            continue
+                        edge(c, pe[0], pe[1])
+                    pend[c] = (t, v)
+        for c in range(nch):
+            if pend[c] is not None:
+                edge(c, pend[c][0], pend[c][1])
     print("capture: %.6f s (streaming mode)" % (tlast - (t0 or 0.0)))
     for c in range(nch):
         print("\n== %s ==" % names[c])
@@ -258,6 +283,9 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
         freq = (cnt[c] - 1) / span
         sd = (pm2[c] / pn[c]) ** 0.5
         print("  rising edges        : %d" % cnt[c])
+        if minw > 0:
+            print("  raw rising / glitches removed (< %.0f ns) : %d / %d"
+                  % (min_width_ns, rawrise[c], glitch[c]))
         print("  first/last rising   : %.6f s / %.6f s  (train length %.6f s)"
               % (first_rise[c], last_rise[c], span))
         if binw > 0:
@@ -307,6 +335,10 @@ def main():
                          "the exact expected count of each channel is checked")
     ap.add_argument("--duration", type=float, default=None,
                     help="stimulus length in seconds")
+    ap.add_argument("--min-width-ns", type=float, default=0.0,
+                    help="--stream only: drop any level shorter than this "
+                         "(analyser glitch filter); real STEP pulses are "
+                         "500 ns, so 200 separates them from spikes")
     ap.add_argument("--guard", type=int, default=3,
                     help="STEPGEN_DIR_GUARD_TICKS (default 3)")
     ap.add_argument("--bin", type=float, default=1.0,
@@ -322,7 +354,7 @@ def main():
 
     if a.stream:
         stream_vcd(a.csv, a.names, a.expect_hz, a.bin, a.tick_hz,
-                   a.duration, a.guard)
+                   a.duration, a.guard, a.min_width_ns)
         return
     if isinstance(a.expect_hz, list):
         sys.exit("a comma list of rates needs --stream")
