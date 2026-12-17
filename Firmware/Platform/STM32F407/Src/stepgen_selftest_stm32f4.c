@@ -237,6 +237,54 @@ const stepgen_hv_result_t *stepgen_selftest_results(void) { return s_res; }
 /* Instrument stimulus patterns                                            */
 /* ---------------------------------------------------------------------- */
 
+/* The stimulus functions return as soon as the LAST segment is queued, which
+ * is up to MOTION_SEGMENT_QUEUE_DEPTH segments (about 16 ms at the 1 MHz
+ * variant) before it has played. Called from a debugger, the core is then
+ * halted while the DMA keeps replaying the last ring: extra, uncounted
+ * pulses on the pins, and an underrun fault on resume. That made the
+ * pulse count of a capture unusable (HV-11, 2026-12-17: 10,040,061 edges
+ * against 9,983,230 emitted).
+ *
+ * So: queue a full queue of idle (zero-rate) segments, which forces every
+ * real segment into the ring; let the ring flush; then stop the timer, so
+ * nothing is left to replay. The pins and the count then match the request
+ * exactly, and the target can be resumed without a fault. */
+static void finish_stimulus(uint32_t next_seq)
+{
+    motion_segment_t idle;
+    memset(&idle, 0, sizeof(idle));
+    idle.duration_ticks = STEPGEN_HALF_TICKS;
+
+    for (uint32_t i = 0; i < MOTION_SEGMENT_QUEUE_DEPTH; ) {
+        if (stepgen_queue_free() == 0u) {
+            continue;
+        }
+        idle.seq = next_seq;
+        if (stepgen_submit_segment(&idle)) {
+            next_seq++;
+            i++;
+        }
+    }
+    /* Every real segment is now in the ring or already played; the ring
+     * leads playback by at most one ring (0.5 ms). 5 ms is well inside the
+     * ~16 ms of idle still queued, so no starvation can occur here. */
+    spin_cycles(STEPGEN_TIM_CLK_HZ / 200u);
+    stepgen_stop();
+}
+
+/* finish_stimulus() leaves the engine READY (drives enabled, timer stopped),
+ * so a second stimulus in the same debug session starts from READY rather
+ * than SAFE_IDLE. */
+static bool begin_stimulus(void)
+{
+    stepgen_status_t st;
+    stepgen_get_status(&st);
+    if (st.state == STEPGEN_STATE_SAFE_IDLE && !stepgen_enable_drives()) {
+        return false;
+    }
+    return stepgen_start();
+}
+
 static bool queue_constant(const double hz[MOTION_AXIS_COUNT], uint32_t seconds)
 {
     motion_segment_t seg;
@@ -247,7 +295,7 @@ static bool queue_constant(const double hz[MOTION_AXIS_COUNT], uint32_t seconds)
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         seg.rate[a] = stepgen_rate_from_hz(hz[a]);
     }
-    if (!stepgen_enable_drives() || !stepgen_start()) {
+    if (!begin_stimulus()) {
         return false;
     }
     /* Keep the queue fed for the whole capture. The engine runs from DMA
@@ -264,6 +312,7 @@ static bool queue_constant(const double hz[MOTION_AXIS_COUNT], uint32_t seconds)
             remaining -= d;
         }
     }
+    finish_stimulus(seg.seq);
     return true;
 }
 
@@ -293,7 +342,7 @@ bool stepgen_stim_dir_reversal(uint32_t seconds)
     fwd.duration_ticks = 2u * STEPGEN_RING_TICKS;
     rev.duration_ticks = 2u * STEPGEN_RING_TICKS;
 
-    if (!stepgen_enable_drives() || !stepgen_start()) {
+    if (!begin_stimulus()) {
         return false;
     }
     uint32_t seq = 0;
@@ -308,6 +357,7 @@ bool stepgen_stim_dir_reversal(uint32_t seconds)
             remaining = (remaining > used) ? (remaining - used) : 0u;
         }
     }
+    finish_stimulus(seq);
     return true;
 }
 
