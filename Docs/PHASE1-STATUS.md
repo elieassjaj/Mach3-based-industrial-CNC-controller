@@ -196,7 +196,7 @@ statically. Plenty of headroom in both regions for Phases 2-4.
 
 Reproduce with `cd Firmware && make test && make bench && make arm`.
 
-### Host verification — 1150 checks, 0 failures (Phase 1 record; the current suite is 1164 motion checks, ceiling-relative, plus `make test-2mhz` and `make test-arm` — see ADR-017)
+### Host verification — 1150 checks, 0 failures (Phase 1 record; the current suite is 6302 motion checks, ceiling-relative, plus `make test-2mhz` and `make test-arm` — see ADR-017)
 
 ```
   2 MHz on X: one-tick pulse, one-tick gap, exact count   ok
@@ -281,7 +281,7 @@ Recorded because both were silent-wrong-motion bugs, not build errors.
 |---|---|---|---|
 | A-1 | APB2 timer clock = 168 MHz | `RCC.APB2TimFreq_Value` in `CNC5AX-ETH.ioc` | Already consistent with the project's own clock tree; HV-02 detects a mismatch |
 | A-2 | Base tick = 4 MHz (**2 MHz for the `STM32F407xx` variant, ADR-017**) | ADR-004; ADR-017 | HV-02 |
-| A-3 | DIR guard `g = 3` ticks | ADR-006 | HV-14 |
+| A-3 | DIR guard `g = 3` ticks — **superseded by ADR-018**: `g` and a trailing quiet window are derived per axis from its configured maximum rate (`g = 5`, `q = 3` at the 1 MHz default); the `L` budget is 2 µs | ADR-006, ADR-018 | HV-14 (re-run), HV-60 |
 | A-4 | Ring `N` = 1024 ticks | **ADR-008 leaves this open.** 1024 gives 256 µs ring, 128 µs deadline, 4 KB, 7.8 kHz ISR, 128–256 µs reversal latency at the 4 MHz tick; **512 µs ring, 256 µs deadline (43 008 cycles), 3.9 kHz ISR, 256–512 µs reversal latency at the 2 MHz tick of ADR-017** | HV-04; smaller `N` cuts reversal latency but raises the ISR rate |
 | A-5 | Ethernet buffers will live in SRAM1 | Required for the SRAM2 bus isolation to mean anything | **Phase 2 must honour this** |
 | A-6 | `EN` (PD15) polarity | Originally active HIGH; superseded: owner's drivers are active LOW, default now `CNC_EN_ACTIVE_HIGH` = 0 | Resolved |

@@ -209,6 +209,9 @@ drives connected, `SAFE_IDLE` must leave the motors free to turn by hand.
 Also record a frequency-counter reading over ≥ 10 s. Drift here is a
 clock-tree error, not a generator error.
 
+*This is the default profile (every axis at 1 MHz).* Since ADR-018 the width
+follows the axis' configured maximum rate; the other widths are HV-60.
+
 ### HV-11 — Three axes simultaneously at 1 MHz (**the requirement**)
 
 *Stimulus.* `stepgen_stim_max_rate(3, 60)` — X, Y, Z.
@@ -226,11 +229,16 @@ clock-tree error, not a generator error.
 that demonstrates the **minimum guaranteed capability** of §4.2.
 
 *Expected count.* Not `rate × duration` but `floor(inc × (D − g) / 2^32)`
-with `D` the queued ticks and `g = STEPGEN_DIR_GUARD_TICKS` (3): the guard
-ticks at the start of motion are reserved idle for the DIR write (ADR-006),
-once per start, not per segment. At the ceiling over 10 s (D = 20 000 000
-ticks) that is `(20 000 000 − 3) / 2` = **9 999 998**, the same figure the
-host test `test_stepgen` asserts.
+with `D` the queued ticks and `g` the axis' leading guard
+(`g_stepgen_stim_timing[a].guard_ticks`, ADR-018): the guard ticks at the
+start of motion are reserved idle for the DIR write (ADR-006), once per
+start, not per segment. **`g` is 5 at the default profile** (it was the
+constant 3 before ADR-018), so at the ceiling over 10 s (D = 20 000 000
+ticks) the expected count is `(20 000 000 − 5) / 2` = **9 999 997** (the
+figure 9 999 998 in the rows below was measured with the old `g = 3`
+build). The host test `test_stepgen` asserts the same rule per axis.
+`Tools/analyze_la_edges.py --guard` takes the guard (one value, or a comma
+list for a mixed profile).
 
 *Read the debugger state before or after, not during.* `stepgen_stim_*`
 now drains its queue and stops the engine before returning to the debugger
@@ -252,7 +260,7 @@ at every relative phase. (The original set at the 2 MHz ceiling was
 2 000 000 / 1 999 999 / 1 000 000 / 666 667 / 333 331 Hz.)
 
 *Pass.* Each axis's edge count matches `floor(inc × (D − g) / 2^32)` exactly
-(`inc` = `stepgen_rate_from_hz(rate)`, `g` = 3 ticks, see HV-11);
+(`inc` = `stepgen_rate_from_hz(rate)`, `g` = the axis' guard, 5 ticks at the default profile, see HV-11);
 no pulse narrower than 200 ns.
 
 ### HV-14 — DIR setup and hold (**ADR-006's margins**)
@@ -264,11 +272,24 @@ the pins (ADR-017).
 
 *Measure* STEP_Y (PA9) and DIR_Y (PD9), 10 ns resolution or better.
 
-| Quantity | Requirement | ADR-006 prediction |
+> **Amended by ADR-018 (2026-12-18).** The first run of this test (results
+> table) was on the build with the fixed `g = 3`. It showed that ADR-006's
+> hold argument was wrong by one tick (hold = `L`, not `T + L`) and that `L`
+> is ≈ 1.6 µs, not 502 ns. The firmware now derives `g` and a trailing quiet
+> window per axis; the table below is the **new** expectation. Re-run this
+> test on the ADR-018 build and read the timing from
+> `g_stepgen_stim_timing[1]` (Y) after `call stepgen_stim_dump_timing()`.
+> Hold is judged from the **falling** edge of the last pulse.
+
+| Quantity | Requirement | Expected on the ADR-018 build, default profile |
 |---|---|---|
-| DIR hold (last STEP edge → DIR change) | ≥ 200 ns | ≥ 500 ns structurally (`T`), independent of software latency; ≈ 1 002 ns at the worst-case `L` |
-| DIR setup (DIR change → first STEP edge) | ≥ 200 ns | `(g+1)×500 − L` = **1 498 ns** at `g = 3`, `L ≈ 502 ns` (498 ns at the original 250 ns tick) |
+| DIR hold (last STEP **falling** edge → DIR change) | ≥ 200 ns; requested 1 000 ns | **≥ 1 000 ns at any `L`** (3 quiet ticks before the boundary: `c·T`, `c` = 2); ≈ 2 625 ns at `L` ≈ 1.6 µs (+500 ns the other parity) |
+| DIR setup (DIR change → first STEP rising edge) | ≥ 200 ns; requested 1 000 ns | **≥ 1 000 ns at `L` ≤ 2 µs**; `(g+1)·T − L` = 6 × 500 − 1 625 = **1 375 ns** at the measured `L` (+500 ns the other parity) |
 | Spurious STEP during a DIR change | none | none |
+
+Judge with `Tools/analyze_dir_reversal.py capture.vcd --step D0 --dir D1
+--req-setup-ns 1000 --req-hold-ns 1000 --width-ns 500`, which prints MET /
+NOT MET after taking one analyser sample off each minimum.
 
 *Method.* Capture ≥ 1000 reversals; report the **minimum** observed setup
 and hold, not the average.
@@ -278,15 +299,65 @@ two line items the ADR itself flags as external estimates (Cortex-M4
 exception entry ≈ 12 cycles, AHB1 GPIO write ≈ 2 cycles) and one proposed
 numeric reading of a qualitative rule (a ≈300 ns WCET ceiling for
 priority-0/1 handlers). This test measures the outcome those estimates
-feed. Record the **minimum setup** and compare against 1 498 ns: a
-materially smaller value means `L` is worse than budgeted and ADR-006's
-row 2 needs revisiting.
+feed. Record the **minimum setup**: since ADR-018 the pass criterion is the
+requested time (1 000 ns here), and `L` follows from `L = (g+1)·T − setup`.
+An `L` above the 2 µs budget (`STEPGEN_DIR_LATENCY_NS`) means the leading
+guard must be lengthened.
 
 The host suite already asserts the same properties on the reconstructed
 waveform and measures 25000 ns hold / 1500 ns setup (12500 / 750 ns at the
 original tick). HV-14 confirms it on
 silicon, where the GPIOD write is a real CPU store subject to real
 interrupt latency — which the host simulation cannot model.
+
+### HV-60 — Per-axis timing profiles (**ADR-018**)
+
+*Why.* Since ADR-018 the STEP width and the DIR setup/hold times follow each
+axis' configured maximum rate. The only widths and guards measured so far are
+the 1 MHz default's old values (HV-10..HV-14). Every other profile is
+host-computed and **NOT RUN**.
+
+*Stimulus (all from the debugger, engine in SAFE_IDLE or READY).*
+
+```text
+call stepgen_stim_set_rates(X, Y, Z, A, B)      -> true; fills g_stepgen_stim_timing[]
+print g_stepgen_stim_timing                     -> width_ns, guard_ticks, trail_ticks, ...
+call stepgen_stim_max_rate(5, 10)               -> every axis at ITS OWN maximum
+call stepgen_stim_dir_reversal_axis(axis, 10)   -> one axis reversing at its maximum
+```
+
+Record `g_stepgen_stim_timing[]` (it carries the expected numbers) and
+`g_fill_cycles_max` for each profile. One lead per capture, or separate
+grounds (see the HV-13 cross-talk note).
+
+| ID | Profile `X, Y, Z, A, B` (Hz) | Tick | Expected per axis (host-computed) |
+|---|---|---|---|
+| HV-60a | 1 M × 5 (default) | 2 MHz | width 500 ns, `g` 5, `q` 3, setup ≥ 1 µs, hold ≥ 1 µs |
+| HV-60b | 200 k × 5 | 400 kHz | width 2.5 µs, `g` 2, `q` 3, setup ≥ 5.5 µs, hold ≥ 5 µs; STEP period 5 µs at the maximum |
+| HV-60c | 200 k, 200 k, 200 k, 50 k, 50 k | 400 kHz | X, Y, Z as 60b; A, B width **10 µs**, `g` 8, `q` 12, setup ≥ 20.5 µs, hold ≥ 20 µs |
+| HV-60d | 1 M, 1 M, 500 k, 100 k, 40 k | 2 MHz | 40 kHz axis: width 12.5 µs, `g` 53, `q` 75, setup ≥ 25 µs; check the spread fits |
+| HV-60e | 1 M, 1 M, 1 M, 1 M, 5 k | — | `stepgen_stim_set_rates` returns **false** (windows do not fit), tick and timing unchanged |
+
+*Measure and pass, per axis of 60a–60d.*
+
+1. STEP high width equals `width_ns` ± one analyser sample; no pulse narrower
+   (glitch filter `--min-width-ns` as in HV-13).
+2. STEP period at the maximum equals `1/f`; low time ≥ width.
+3. Pulse count over 10 s equals `floor(inc × (D − g) / 2^32)` with that axis'
+   `g` (`analyze_la_edges.py --stream --tick-hz T --duration 10 --guard g0,g1,…
+   --expect-hz f0,f1,…`).
+4. `stepgen_stim_dir_reversal_axis(axis, 10)`: minimum DIR setup ≥
+   `setup_req_ns`, minimum hold from the falling edge ≥ `hold_req_ns`, no DIR
+   glitch (`analyze_dir_reversal.py --req-setup-ns --req-hold-ns --width-ns`).
+   At least one fast axis **and** one slow axis in 60c.
+5. `g_underruns` 0, state READY, `faults` 0 after each run; `pos_output` equals
+   the analyser count.
+6. `g_fill_cycles_max` per profile. 60c and 60d are the first runs of the
+   widening pass: this is its HV-04 figure (criterion < 50 % of the half-ring
+   deadline, which is **larger** at 400 kHz: 1.28 ms = 215 040 cycles).
+
+*Not covered, on purpose.* Behaviour under Ethernet or input load (HV-15,
+HV-43: `L` may exceed the 2 µs budget there), and any real driver's response.
 
 ### HV-15 — Timing isolation from Ethernet (**the isolation requirement**)
 
@@ -902,6 +973,13 @@ one constant in `cnc_io_config.h` — it is an assumption, not a measurement
 `NOT RUN` is the correct entry until hardware exists. It must not be
 replaced by an expectation.
 
+**Build change (ADR-018, 2026-12-18).** The HV-10..HV-14 rows below were
+measured on builds **before** ADR-018 (fixed one-tick pulse, fixed `g = 3`,
+no trailing window). The emission loop is bit-identical, so what they
+measured stays valid for that build, but the default profile now has `g = 5`
+(expected counts `(D − 5)/2`) and a trailing quiet window; the re-runs are
+listed after HV-14. Nothing here is carried over to the new values.
+
 **Configuration change (ADR-017).** Rows below were first written for the
 2 MHz ceiling / 4 MHz tick. Results taken **before** the move to the 1 MHz
 ceiling / 2 MHz tick (TIM8 ARR 41 → 83) describe a configuration that no
@@ -925,6 +1003,8 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-12 5 axes @ 1 MHz | **PASS** (as reported; 10 s) | Logic analyser, libsigrok, 16 MS/s, 12.5 s capture, PA8–PA12 together, `stepgen_stim_max_rate(5, 10)` on build `90a5bbb`: **9,999,998 rising edges on each of X, Y, Z, A, B**, equal to `pos_planned` (axis 0 and axis 4) = `pos_output` (axis 4) = 9,999,998 and to the expected `(20,000,000 − 3)/2`; **no missing pulse** (largest period 1062.5 ns on all five); ten 1-second bins of 999,958 on every axis; frequency 999,958.0 Hz = **−42.0 Hz (−42 ppm)** against the analyser time base; duty 50 % ± one sample; Y/Z/A/B edges within one sample (±62.5 ns) of X. After the run: `g_underruns` 0, `g_state` READY, `g_core.faults` 0, `g_fill_cycles_max` **9,700** (22.6 % of the 43,008-cycle half-ring deadline; 8,271 before the call, from the boot self-test with the engine idle). | 2026-12-17 | Exceeds the requirement (§4.2 asks for three axes); recorded as measured, not as expected. Same limits as HV-11: the −42 ppm is analyser clock against MCU clock, neither calibrated; jitter and skew are not resolved by a 62.5 ns sample; no motors, no Ethernet traffic, so this says nothing about motion under load (HV-15); 10 s, not 60 s; optimisation level of the build not stated. Refill cost over the three runs on the board: 9,206 (3 axes, 60 s), 9,700 (5 axes, 10 s) and 9,539/9,337 (HV-04) — about 22 % of the deadline with no Ethernet or input load. |
 | HV-13 Mixed rates | **PASS** (as reported; 60 s counts after removing analyser-lead cross-talk, pulse widths per axis at 2 s) | `stepgen_stim_mixed_rates(60)`, logic analyser (libsigrok, 16 MS/s, 62.5 s) on PA8–PA12, build `de124bb` tools, `--stream` analysis. **Firmware accounting matches exactly on all five axes:** `pos_planned` = `pos_output` = 59,999,998 / 59,999,938 / 29,999,999 / 20,000,039 / 9,999,899 = `floor(inc·(D−3)/2^32)`; `g_underruns` 0, `g_state` READY, `faults` 0, `g_fill_cycles_max` 9,334. **Pins:** X (1 MHz) and Y (999,999 Hz) match exactly (59,999,998 and 59,999,938 edges; Y shows the expected rare 1.5 µs period, 1562.5 ns). **Z, A, B do not:** 30,240,404 (+240,405), 20,303,911 (+303,872), 10,962,768 (+962,869) rising edges against 29,999,999 / 20,000,039 / 9,999,899, with a minimum high width of **62.5 ns** (one sample) and a minimum period of **500 ns** on each. | 2026-12-17 | The firmware cannot produce either: the STEP path writes `BSRR` at 2 MHz, so a real pulse is ≥ 500 ns wide and two real pulses on one axis are ≥ 1 µs apart. So the extra edges are electrical, not extra steps, and are present only on the axes that are mostly idle while X and Y toggle at 1 MHz (in HV-11/HV-12 every line switched together and any coupling coincided with real edges). **Cause not established** (cross-talk in the analyser leads/jumpers, ground bounce, or a real spike at the MCU pins are all possible; the analyser cannot tell them apart). The criterion "no pulse narrower than 200 ns" is therefore **not demonstrated and not passed**: if the spikes exist at the pin, that is a finding for the drivers' input filtering. **Isolation test (2026-12-17, as reported):** `stepgen_stim_max_rate(2, 10)`, same wiring, all five channels captured: X and Y 9,999,998 edges each (= `pos_output`, no missing pulse, −42 ppm), **Z, A and B: zero edges**; `g_underruns` 0, READY, `faults` 0, `g_fill_cycles_max` 9,562. So two lines toggling at 1 MHz do not couple a visible edge onto a static line through this wiring; the spikes of the mixed run therefore occur only on lines that are themselves pulsing (a victim switching while its neighbours switch in the other direction at the same tick is one candidate, not shown). **Pattern run (2026-12-17, as reported):** `stepgen_stim_mixed_rates(2)`, 3 s capture, `Tools/la_glitch_report.py` (glitch = high pulse < 200 ns). Firmware: `pos_planned` = `pos_output` = 1,999,998 / 1,999,996 / 999,999 / 666,667 / 333,329 (= the formula for D = 4,000,000), 0 underruns, READY, `g_fill_cycles_max` 9,700. Pins: X 1,999,998 and Y 1,999,996 pulses, none narrow. Z 1,004,250 pulses of which 4,251 narrow; A 676,694 of which 10,027; B 371,844 of which 38,515. **Pulses minus narrow pulses = 999,999 / 666,667 / 333,329, i.e. exactly `pos_output` on all three slow axes.** Every narrow pulse in the listed patterns starts at a tick boundary together with edges on other STEP pins, mostly three or four of them switching at once (e.g. Z: A+ B+ X+ Y+ and A+ B− X− Y−; B: X+ Y+ Z+; A: B+ X+ Y+ Z+), and almost never with one or two (Z: `X− Y−` 11 times, `X−` 5 times in 4,251); none was listed with no other pin switching. Reading, not proved: simultaneous-switching coupling onto a pin that is low, growing with the number of pins switching in the same tick (consistent with the two-line isolation test above showing none, and with HV-11/HV-12, where all lines switched together). The step offsets (8, 16, 24 … steps = whole ticks) only say that it happens at tick boundaries, where all the switching happens. Whether it exists at the MCU pin or only at the analyser leads is **not known**; the STEP pins are `GPIO_SPEED_FREQ_VERY_HIGH` (`gpio.c`, `OSPEEDR`), a candidate for a slower edge if the spike is real. **Lead-removal run (2026-12-17, as reported):** the X and Y jumper leads disconnected, only Z, A, B on the analyser, 24 MS/s (41.6 ns step), `stepgen_stim_mixed_rates` (the counts correspond to the 2 s case; the duration and the `pos_output` readback were not reported for this run). Z: 999,999 pulses, **0 narrower than 200 ns** (previous run, X/Y connected: 4,251). A: 672,477 pulses, 5,810 narrow (was 10,027); pulses minus narrow = 666,667. B: 345,959 pulses, 12,630 narrow (was 38,515); pulses minus narrow = 333,329. The real-pulse counts again equal the formula values 999,999 / 666,667 / 333,329. The remaining narrow pulses start together with the rising edges of the other connected leads (A: B+ Z+; B: A+ Z+); falling-edge coincidences are rare (B: A− Z− about 70 of 12,630). Reading, not proved: the narrow pulses are cross-talk between the analyser's own jumper leads (rising neighbours inducing a positive spike on a lead that is low): removing the X/Y leads removed Z's spikes completely although the X/Y pins still switch on the board, which on-board coupling at the MCU would not do. The sample rate also changed (16 → 24 MS/s) and the X/Y pins are now unloaded, so this is suggestive, not a controlled A/B. **One lead at a time (2026-12-17, as reported):** Z, then A, then B, each with its own STEP lead and its own ground jumper to the analyser (24 MS/s), `stepgen_stim_mixed_rates` (2 s case), `Tools/la_glitch_report.py`: **Z 999,999 pulses, A 666,667, B 333,329, 0 narrower than 200 ns on each**, equal to the formula values and to `pos_output` of the earlier runs; the smallest time between two edges on each single lead was 458.3 ns (11 samples), so no pulse or gap was shorter than that. X and Y were already exact with no narrow pulse in the five-channel 2 s run. So the narrow pulses seen with several leads on the analyser were **cross-talk between the bundled analyser leads, not signals on the STEP pins**: with a lead on its own, while all five STEP pins keep switching on the board, they vanish. (Reasoned from the capture, the pin was not probed with a scope. A `GPIO_SPEED_FREQ_VERY_HIGH` change is **not** indicated by this evidence.) **Measurement note:** do not bundle several unshielded STEP jumpers with one common ground; give each lead its own ground or capture one lead at a time (up to 10 % false pulses on the slowest axis otherwise). **60 s, five axes, re-analysed with `--min-width-ns 200` (2026-12-17, as reported):** 24 MS/s, `stepgen_stim_mixed_rates(60)`, `commen.vcd`, five leads bundled. After removing pulses shorter than 200 ns (X 0, Y 0, Z 133,096, A 330,973, B 1,032,777 removed) the pin counts are **X 59,999,998, Y 59,999,938, Z 29,999,999, A 20,000,039, B 9,999,899, all `MATCH`** with `floor(inc·(D−3)/2^32)` and with `pos_output`; no period longer than 1.75× nominal on any axis (so no missing pulse); remaining pulses are 458.3–541.7 ns wide; frequencies −42 ppm of each rate (X 999,958.1 / Y 999,957.1 / Z 499,979.0 / A 333,320.0 / B 166,658.0 Hz); `g_fill_cycles_max` 9,334 (earlier readback of this run). The removed pulses are the cross-talk shown by the single-lead runs; their rate here (Z about 2.2 k/s, A 5.5 k/s, B 17 k/s) matches the 2 s multi-lead run, but this 60 s capture itself is **not** evidence of their absence: the evidence that they are not on the pins is the single-lead 2 s runs. A 60 s single-lead capture was not made. Optional: (2) scope Z or B at the pin with a short ground spring during the mixed stimulus; (3) re-analyse with `--min-width-ns 200` to get the real-pulse count (the filter reports how many spikes it removed; a clean count after filtering is not a pass of the width criterion). |
 | HV-14 DIR setup/hold | **PASS against the 200 ns requirement; ADR-006 prediction NOT confirmed** (as reported) | `stepgen_stim_dir_reversal(10)`, logic analyser 24 MS/s (±41.7 ns), STEP_Y (PA9) and DIR_Y (PD9) on separate leads each with its own ground, `Tools/analyze_dir_reversal.py`: 4,029 DIR transitions, 4,118,785 STEP pulses. **Setup (DIR → next STEP rising edge): minimum 375.0 ns when DIR falls (mean 381.3, max 416.7), 875.0 ns when DIR rises (mean 881.8, max 916.7).** **Hold (last STEP falling edge → DIR): minimum 1,083.3 ns when DIR rises, 1,583.3 ns when DIR falls** (from the last STEP rising edge: 1,583.3 / 2,083.3 ns). Shortest time between two DIR transitions 1,024,000 ns (no DIR glitch); STEP high width 458.3–541.7 ns; no STEP pulse < 200 ns. `g_underruns` 0, READY, `faults` 0, `g_fill_cycles_max` 9,083 (21.1 %). | 2026-12-18 | **Requirement met, prediction not.** Setup ≥ 375 ns and hold ≥ 1,083 ns are above the 200 ns requirement (setup by +175 ns, +133 ns after one sample of resolution). ADR-006 predicted setup 1,498 ns and hold ≈ 1,002 ns at worst-case `L` = 502 ns. The measured numbers fit `setup = (g+1)T − L` (+ one tick when the DDA phase puts the first pulse one tick later) with **`L` ≈ 1,625 ns** from both directions independently (2,000 − 375 and 2,500 − 875), and the hold figures agree with it (1,625 − 500 = 1,125 and 1,625). That is about 3.2× the budget; with `g` = 2 the setup would be negative, so `g` = 3 is necessary here, not generous. Not measured: the cause. From the code the path from the vector to the `GPIOD->BSRR` store is `stepgen_dma_isr` → function pointer → `stepgen_on_boundary` → `stepgen_port_cycle_count()` → `stepgen_core_take_dir_write()` (a 38-instruction function, run per axis) → `stepgen_port_write_dir()`, far more than the 15–20 instructions in ADR-006's item 3, with cold flash fetches at 168 MHz; the build optimisation level was not stated. **No Ethernet or input interrupts were running.** ADR-006 item 2 allows a ≈ 300 ns priority-0/1 pre-emption; with the present `L` that would take the setup to ≈ 75 ns, below 200 ns, so this must be re-measured under load (HV-15, HV-43) and the margin restored before it is relied on (options: shorten the path to the DIR write, raise `g` to 4, or the DMA DIR path of ADR-006). Side observation: `pos_output`/`pos_planned` of Y ended at −4,883 after 4,883 forward/reverse pairs, i.e. −1 step per pair; the host model gives −200 for 200 pairs at the ceiling, and a rate scan (0.1…1.0 × ceiling) gives between −1 and +0.5 steps per pair: DDA phase carried across reversals plus the 3 guard ticks, bounded by one step per reversal, reproduced on the host, not a hardware discrepancy. |
+| HV-14 re-run on the ADR-018 build | NOT RUN | — | — | Default profile now has `g` 5 and a 3-tick trailing window; expected setup 1 375 ns, hold ≥ 1 000 ns (from the falling edge) |
+| HV-60a..e Per-axis timing profiles (ADR-018) | NOT RUN | — | — | 60a default, 60b 200 kHz, 60c 200/50 kHz mixed, 60d wide spread, 60e rejection. Only the 1 MHz default's old values have ever been measured |
 | HV-15 Ethernet isolation | NOT RUN | — | — | Phase 2 code now exists; needs the board |
 | HV-16 Underrun safety | NOT RUN | — | — | Fault within one half = 256 µs |
 | HV-17 Pause holds with EN live | NOT RUN | — | — | ADR-010 |
@@ -963,7 +1043,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 
 ## 7. What the host test suite already establishes
 
-`cd Firmware && make test` — 1164 motion checks, 151 input/E-STOP checks,
+`cd Firmware && make test` — 6302 motion checks, 151 input/E-STOP checks,
 1160 output/spindle checks, 130 network checks and 416 protocol checks,
 all passing at the time of writing. `make test-2mhz` runs the same suites
 rebuilt at the original 2 MHz ceiling (all passing), so the tests are
@@ -1010,12 +1090,16 @@ establishes nothing about UDP, lwIP or the wire — that is HV-30..HV-36.
 | Ceiling rate (1 MHz) on one axis, exact step count | pass |
 | 5 axes at the ceiling simultaneously, all exact | pass |
 | Every tick is all-five-high or all-five-low (one BSRR word) | pass |
-| Pulse exactly one tick (500 ns) wide, never wider | pass |
+| Pulse exactly one tick (500 ns) wide at the default profile, never wider | pass |
 | At least one low tick between pulses | pass |
 | Long-run rate accuracy across mixed rates | pass (exact, 2 M ticks = 1 s) |
-| DIR hold ≥ 200 ns | pass (25000 ns) |
-| DIR setup ≥ 200 ns | pass (1500 ns) |
+| DIR hold ≥ requested, from the falling edge, at `L` = 0 (ADR-018, four profiles, ~1,100 reversals each) | pass |
+| DIR setup ≥ requested at `L` = 2 µs budget (same runs) | pass |
 | All 200 reversals in a long run honour the guard | pass |
+| Timing rule table (1 MHz … 10 kHz, mixed 200/50 kHz), bounds, monotonicity sweep, refusals | pass |
+| Wide pulses (4 ticks) exact in width and count across ring halves; slow axis below its maximum keeps its width | pass |
+| Segment above an axis' configured maximum is rejected; reconfiguration is atomic and SAFE_IDLE-only | pass |
+| The new tests fail when the trailing window or the widening is removed (mutation check) | pass |
 | No STEP on the tick the DIR line changes | pass |
 | Reversals faster than a ring period stall, never drop | pass (0 violations) |
 | Max-rate lever scales the tick, waveform stays exact | pass |

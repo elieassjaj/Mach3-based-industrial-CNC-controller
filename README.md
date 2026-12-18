@@ -350,6 +350,7 @@ These values match ADR-004 and ADR-005 in `Docs/FIRMWARE-ARCHITECTURE.md`, as co
 Listed so they are not mistaken for working functionality:
 
 - **Nothing above has been confirmed on hardware.** Every claim is from source, the linker map and host tests. The Ethernet timing-isolation requirement (HV-15) is unmeasured, and `Docs/MOTION-ENGINE.md` Rule 8 forbids claiming it until it is. The 1 MHz three-axis requirement of this variant (HV-11) has been measured on the bench (60 s, exact pulse counts, as reported, no Ethernet load, no motors); that result is not a claim about motion under load.
+- STEP pulse width and DIR setup/hold are derived per axis from the axis' configured maximum rate (ADR-018, 2026-12-18): implemented and host-tested, **not measured on hardware** — only the old fixed-tick 1 MHz values were (HV-10..HV-14, as reported); the new profiles are HV-60, NOT RUN. The same ADR corrects ADR-006's hold argument.
 - The spindle PWM period is `PSC=0`/`ARR=8399` at runtime, not the `.ioc`'s `PSC=83`/`ARR=99`: identical 10.000 kHz, 8400 duty steps instead of 100 (ADR-016). The port re-applies it at boot, so a regeneration cannot revert it, and HV-51 reads it back.
 - The LED drive polarity (`CNC_LED_ACTIVE_HIGH` = 1) is **confirmed active high for the prototype** by `prototype_test/prototype_sch.pdf`. The final PCB must keep it, or HV-55 will show otherwise.
 - No Mach3 integration: the UDP and protocol layers exist (Phase 3) but nothing on the PC side speaks to them except `Tools/c5p1.py`.

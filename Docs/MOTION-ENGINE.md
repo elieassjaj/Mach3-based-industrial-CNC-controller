@@ -153,6 +153,16 @@ The design should nevertheless maintain a pulse width comfortably above:
 
 as a practical safety margin.
 
+> **Variant note (ADR-018):** for the `STM32F407xx` variant the STEP width is
+> not a fixed number of ticks. It is derived per axis from the axis'
+> configured maximum rate (half the shortest period, in whole ticks, between
+> the 100 ns minimum above and 100 µs): 500 ns at the 1 MHz default, 2.5 µs
+> for a 200 kHz axis, wider still for a slower one. The same ADR derives the
+> DIR setup and hold times of §7 (one shortest period, between the 200 ns
+> minimums and 200 µs). The 100 ns / 200 ns minimums stay the FIXED
+> requirements; the maximums are owner decisions. Only the 1 MHz default width
+> has been measured on hardware so far; see HV-60.
+
 The implementation must ensure that the generated pulse is:
 
 - Clean
@@ -1224,9 +1234,9 @@ it differs. Full reasoning is in `Docs/FIRMWARE-ARCHITECTURE.md` §41.
 | DMA | **DMA2 Stream 1, Channel 7 (`TIM8_UP`)** → `GPIOA->BSRR` | **DEVIATES from DMA1 Stream1** — RM0090 §2.1 / Fig 33 / §10.3.16: DMA1's peripheral port is not a bus-matrix master and cannot reach GPIO at all. ADR-012. Needs an owner decision and an `.ioc` change |
 | Stream config | memory→peripheral, 32/32-bit, MINC, PINC off, circular, HT+TC+TE+DME interrupts, very high priority, direct mode (FIFO off) | As decided (ADR-004) |
 | STEP pins | PA8..PA12, single port, one BSRR word per tick | As decided (ADR-005) |
-| STEP pulse width | exactly one tick = **500 ns** (250 ns at the original tick) | As decided; HV-10 measures |
+| STEP pulse width | **derived per axis** from the axis' configured maximum rate: half the shortest period in whole ticks, 100 ns .. 100 µs. At the default (1 MHz) one tick = **500 ns** | ADR-018 (was: exactly one tick); HV-10 measures the default, HV-60 the other widths |
 | Execution model | bare-metal, interrupt-driven | As decided (ADR-003) |
-| DIR generation | CPU-timed `GPIOD` writes, two-stage arm-at-fill / write-at-play, `g = 3` guard ticks | As decided (ADR-006) |
+| DIR generation | CPU-timed `GPIOD` writes, two-stage arm-at-fill / write-at-play. Leading guard `g` and trailing quiet window `q` derived per axis (setup = hold = one shortest period, 200 ns .. 200 µs); `g = 5`, `q = 3` at the default | Mechanism as decided (ADR-006); numbers and hold argument amended by ADR-018 |
 | DIR armed-slot depth | one per axis; a second reversal **stalls the new segment** rather than overwriting the pending one | As decided (ADR-006). Implementing this exposed a defect in a first cut that overwrote instead of waiting, which silently ran the axis the wrong way; a regression test now covers it |
 | Interpolation | 32-bit DDA phase accumulator per axis, step domain, increment clamped to 2^31 | As decided (ADR-007) |
 | Position | `int64_t` step counts; `pos_planned` and `pos_output` tracked separately | As decided (ADR-009) |

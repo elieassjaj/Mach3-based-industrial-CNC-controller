@@ -234,9 +234,17 @@ stepgen_configure_max_rate(200000u);   /* tick 400 kHz -> 2.5 us pulse */
 ```
 
 A 400 kHz tick is an exact divider of the 168 MHz timer clock (420).
-2.5 µs clears the DRV8825's 1.9 µs with margin, and the DIR guard becomes
-7.5 µs, far above either driver's setup and hold time. The refill cost also
-drops tenfold.
+2.5 µs clears the DRV8825's 1.9 µs with margin. The refill cost also drops
+tenfold.
+
+**Since ADR-018 (2026-12-18)** this lever is per axis and automatic:
+`stepgen_configure_axis_rates()` takes each axis' maximum rate and derives
+the STEP width (half the shortest period), the DIR setup and hold (one
+shortest period) and a quiet window before each reversal from it. For the
+200 kHz example above that gives a 2.5 µs pulse, setup ≥ 5.5 µs and hold
+≥ 5 µs (host-computed, **not yet measured**: HV-60b). The earlier statement
+that the DIR guard becomes 7.5 µs described the old fixed three-tick guard,
+which also left the hold to software latency (ADR-018 erratum).
 
 This means the full-rate tests (HV-10 to HV-12, 1 MHz for this variant) are **scope tests at the MCU
 pins with the driver removed**, at the default tick. The driver socket is
