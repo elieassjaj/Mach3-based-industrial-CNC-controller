@@ -88,6 +88,127 @@ bool stepgen_core_validate_segment(const motion_segment_t *seg)
     return true;
 }
 
+/* ---------------------------------------------------------------------- */
+/* ADR-018: derived STEP/DIR timing                                        */
+/* ---------------------------------------------------------------------- */
+
+static uint32_t ns_to_ticks_ceil(uint32_t ns, uint32_t tick_hz)
+{
+    return (uint32_t)(((uint64_t)ns * tick_hz + 999999999ull) / 1000000000ull);
+}
+
+static uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
+{
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+bool stepgen_timing_compute(uint32_t max_rate_hz, uint32_t tick_hz,
+                            uint32_t half_ticks, stepgen_axis_timing_t *out)
+{
+    if (out == NULL || max_rate_hz == 0u || tick_hz == 0u || half_ticks == 0u) {
+        return false;
+    }
+    /* A pulse needs at least one low tick after it. */
+    if ((uint64_t)max_rate_hz * 2u > (uint64_t)tick_hz) {
+        return false;
+    }
+
+    /* Shortest step period, rounded UP so the derived times never exceed
+     * what the period allows. */
+    const uint32_t period_ns =
+        (uint32_t)((1000000000ull + max_rate_hz - 1u) / max_rate_hz);
+
+    /* STEP width: half the shortest period, in whole ticks, within bounds. */
+    uint32_t w_min = ns_to_ticks_ceil(MOTION_STEP_WIDTH_MIN_NS, tick_hz);
+    if (w_min == 0u) { w_min = 1u; }
+    const uint32_t w_max = (uint32_t)(((uint64_t)MOTION_STEP_WIDTH_MAX_NS * tick_hz)
+                                      / 1000000000ull);
+    if (w_max < w_min) {
+        return false;
+    }
+    const uint32_t w = clamp_u32((uint32_t)((uint64_t)tick_hz / (2ull * max_rate_hz)),
+                                 w_min, w_max);
+    /* The low time after a pulse must not be shorter than the pulse. */
+    if ((uint64_t)w * 2u * max_rate_hz > (uint64_t)tick_hz) {
+        return false;
+    }
+
+    /* DIR setup and hold: one shortest period, within bounds. */
+    const uint32_t setup_req = clamp_u32(period_ns, MOTION_DIR_SETUP_MIN_NS,
+                                         MOTION_DIR_SETUP_MAX_NS);
+    const uint32_t hold_req  = clamp_u32(period_ns, MOTION_DIR_HOLD_MIN_NS,
+                                         MOTION_DIR_HOLD_MAX_NS);
+
+    /* Leading guard: the write lands at most L after (boundary - 1 tick),
+     * the first new-direction STEP is g ticks after the boundary, so
+     * setup = (g + 1) * T - L >= setup_req. */
+    uint32_t g = ns_to_ticks_ceil(setup_req + STEPGEN_DIR_LATENCY_NS, tick_hz) - 1u;
+    if (g < 1u) { g = 1u; }
+
+    /* Trailing window: the last pulse starts at s, ends at s + w, and the
+     * write lands no earlier than (boundary - 1 tick). hold from the
+     * falling edge is (boundary - 1 - s - w) * T, so no pulse may start in
+     * the q = w + ceil(hold_req / T) ticks before the boundary. */
+    const uint32_t hold_ticks = ns_to_ticks_ceil(hold_req, tick_hz);
+    const uint32_t q = w + hold_ticks;
+
+    /* Both windows have to fit in one half, or a reversal could not be
+     * placed at all. */
+    if ((uint64_t)g + q >= (uint64_t)half_ticks) {
+        return false;
+    }
+
+    const uint64_t inc = ((uint64_t)max_rate_hz << 32) / tick_hz;
+    if (inc > (uint64_t)STEPGEN_RATE_MAX_Q32) {
+        return false;
+    }
+
+    const uint64_t setup_ns_floor = ((uint64_t)(g + 1u) * 1000000000ull) / tick_hz;
+
+    out->max_rate_hz  = max_rate_hz;
+    out->max_inc      = (uint32_t)inc;
+    out->width_ticks  = w;
+    out->guard_ticks  = g;
+    out->trail_ticks  = q;
+    out->width_ns     = (uint32_t)(((uint64_t)w * 1000000000ull) / tick_hz);
+    out->setup_req_ns = setup_req;
+    out->hold_req_ns  = hold_req;
+    out->setup_min_ns = (setup_ns_floor > STEPGEN_DIR_LATENCY_NS)
+                      ? (uint32_t)(setup_ns_floor - STEPGEN_DIR_LATENCY_NS) : 0u;
+    out->hold_min_ns  = (uint32_t)(((uint64_t)hold_ticks * 1000000000ull) / tick_hz);
+    return true;
+}
+
+static void refresh_any_wide(stepgen_core_t *c)
+{
+    c->any_wide = false;
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        if (c->timing[a].width_ticks > 1u) { c->any_wide = true; }
+    }
+}
+
+void stepgen_core_set_timing(stepgen_core_t *c,
+                             const stepgen_axis_timing_t t[MOTION_AXIS_COUNT])
+{
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        c->timing[a] = t[a];
+    }
+    refresh_any_wide(c);
+}
+
+bool stepgen_core_segment_ok(const stepgen_core_t *c, const motion_segment_t *seg)
+{
+    if (!stepgen_core_validate_segment(seg)) {
+        return false;
+    }
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        if (abs_rate(seg->rate[a]) > c->timing[a].max_inc) {
+            return false;       /* faster than this axis was configured for */
+        }
+    }
+    return true;
+}
+
 void stepgen_core_init(stepgen_core_t              *c,
                        const stepgen_axis_config_t *axis_cfg,
                        motion_segment_queue_t      *queue,
@@ -110,11 +231,20 @@ void stepgen_core_init(stepgen_core_t              *c,
     c->cfg_ok = (c->step_mask == STEP_PINS_MASK_GPIOA)
              && (c->dir_mask  == DIR_PINS_MASK_GPIOD);
 
-    c->guard_ticks = STEPGEN_DIR_GUARD_TICKS;
     c->step_buf    = step_buf;
     c->ring_ticks  = ring_ticks;
     c->half_ticks  = ring_ticks / 2u;
     c->queue       = queue;
+
+    /* Default timing: every axis at the variant ceiling. stepgen.c replaces
+     * it through stepgen_configure_axis_rates(). */
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        if (!stepgen_timing_compute(MOTION_STEP_RATE_MAX_HZ, STEPGEN_TICK_HZ,
+                                    c->half_ticks, &c->timing[a])) {
+            c->cfg_ok = false;
+        }
+    }
+    refresh_any_wide(c);
 
     stepgen_core_blank(c);
 }
@@ -125,6 +255,8 @@ void stepgen_core_rewind(stepgen_core_t *c)
     c->play_half_index = 0;
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         c->axis[a].block_until_tick = 0u;
+        c->axis[a].has_last_step    = 0u;
+        c->axis[a].hi_left          = 0u;
         c->axis[a].armed            = 0u;
         c->axis[a].steps_in_half[0] = 0;
         c->axis[a].steps_in_half[1] = 0;
@@ -145,6 +277,8 @@ void stepgen_core_abort(stepgen_core_t *c, uint32_t fault_bits)
         c->axis[a].inc              = 0;
         c->axis[a].dir_sign         = 0;
         c->axis[a].armed            = 0;
+        c->axis[a].hi_left          = 0u;
+        c->axis[a].has_last_step    = 0u;
         c->axis[a].steps_in_half[0] = 0;
         c->axis[a].steps_in_half[1] = 0;
     }
@@ -197,6 +331,11 @@ bool stepgen_core_take_dir_write(stepgen_core_t *c, uint32_t logical_index,
  * this function never touches GPIOD - doing so here would flip the pin
  * while the previous half is still autonomously playing, which is the exact
  * hazard the two-stage mechanism exists to avoid.
+ *
+ * ADR-018 adds the trailing window: the target is pushed to a later half
+ * until the last pulse of this axis started at least trail_ticks + 1 ticks
+ * before the target half begins. The axis is silent from at_tick on, so
+ * that last pulse is the one already in the ring.
  */
 bool stepgen_core_reversal_armed(const stepgen_core_t *c)
 {
@@ -276,10 +415,27 @@ static void apply_segment(stepgen_core_t *c, uint32_t at_tick)
             target = c->fill_half_index + 1u;   /* leading guard already spent */
         }
 
+        /* Trailing quiet window (ADR-018). `age` is how long ago the last
+         * pulse started; a pulse older than 2^31 ticks is treated as none,
+         * which also keeps the distance below inside int32 range. The loop
+         * runs at most twice: trail_ticks + 1 <= half_ticks by validation. */
+        if (ax->has_last_step) {
+            const uint32_t age = at_tick - ax->last_step_tick;
+            if (age < 0x80000000u) {
+                const int64_t need = (int64_t)c->timing[a].trail_ticks + 1;
+                int64_t dist = (int64_t)(int32_t)(half_start_tick(c, target) - at_tick)
+                             + (int64_t)age;
+                while (dist < need) {
+                    target++;
+                    dist += (int64_t)c->half_ticks;
+                }
+            }
+        }
+
         ax->armed            = 1u;
         ax->armed_level      = want;
         ax->armed_half       = target;
-        ax->block_until_tick = half_start_tick(c, target) + c->guard_ticks;
+        ax->block_until_tick = half_start_tick(c, target) + c->timing[a].guard_ticks;
     }
 }
 
@@ -298,7 +454,7 @@ static seg_result_t next_segment(stepgen_core_t *c, uint32_t at_tick)
     }
 
     if (have) {
-        if (!stepgen_core_validate_segment(&seg)) {
+        if (!stepgen_core_segment_ok(c, &seg)) {
             c->seg_pending_valid = false;
             c->faults |= STEPGEN_FAULT_BAD_SEGMENT;
             return SEG_NONE;
@@ -472,7 +628,6 @@ static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
     ax[MOTION_AXIS_B].phase = pB;
 
     const uint32_t s1[MOTION_AXIS_COUNT] = { px, py, pz, pA, pB };
-    (void)abs0;
 
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         const uint32_t inc = eff[a];
@@ -489,7 +644,13 @@ static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
         if (steps == 0) {
             continue;
         }
-        (void)s1;
+        /* Tick of the last carry (ADR-018 trailing window). Right after a
+         * carry the accumulator is below inc, and every later tick adds inc
+         * without wrapping, so the final phase divided by inc is exactly
+         * the number of ticks since that carry. One division per axis per
+         * run, nothing in the per-tick loop. */
+        ax[a].last_step_tick = abs0 + n - 1u - (s1[a] / inc);
+        ax[a].has_last_step  = 1u;
         const int32_t sgn = (ax[a].dir_sign < 0) ? -steps : steps;
         ax[a].steps_in_half[phalf] += sgn;
         ax[a].pos_planned          += sgn;
@@ -497,6 +658,57 @@ static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
 }
 
 /* ---------------------------------------------------------------------- */
+
+/**
+ * ADR-018: widen the one-tick pulses of every axis whose width is more than
+ * one tick, over the freshly emitted words [at, at + n) of the ring.
+ *
+ * emit_run() puts the set bit of a stepping axis in exactly one word. Here
+ * the set bit is repeated in the following width_ticks - 1 words. BSRR
+ * gives set priority over reset, so the repeat simply holds the pin high,
+ * and the first word without it resets the pin as before: the waveform
+ * stays self-clearing. A pulse that runs past the end of the run is owed to
+ * the next fill (hi_left), which is also what carries it across a ring
+ * half. The rate cap guarantees the low time after a pulse is at least as
+ * long as the pulse, so two widened pulses never merge.
+ *
+ * Only runs when some axis is wide, and then only scans the wide axes.
+ */
+static void widen_run(stepgen_core_t *c, uint32_t at, uint32_t n)
+{
+    uint32_t *const buf = c->step_buf + at;
+
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        const uint32_t w = c->timing[a].width_ticks;
+        if (w <= 1u) {
+            continue;
+        }
+        stepgen_axis_t *const ax = &c->axis[a];
+        const uint32_t bit = c->axis_cfg[a].step_bit;
+        uint32_t i = 0u;
+
+        while (ax->hi_left != 0u && i < n) {        /* carry-in */
+            buf[i] |= bit;
+            ax->hi_left--;
+            i++;
+        }
+        while (i < n) {
+            if ((buf[i] & bit) == 0u) {
+                i++;
+                continue;
+            }
+            uint32_t left = w - 1u;                 /* pulse starts at i */
+            uint32_t j = i + 1u;
+            while (left != 0u && j < n) {
+                buf[j] |= bit;
+                j++;
+                left--;
+            }
+            ax->hi_left = left;                     /* >0 only at run end */
+            i = j;
+        }
+    }
+}
 
 void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
                             uint32_t logical_index)
@@ -526,6 +738,9 @@ void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
                 const uint32_t rest = n - done;
                 for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { eff[a] = 0u; }
                 emit_run(c, t0, start + done, rest, eff, phalf);
+                if (c->any_wide) {
+                    widen_run(c, start + done, rest);
+                }
                 if (c->starved_now) {
                     c->starved_ticks += rest;
                     c->starved_now    = false;
@@ -557,6 +772,9 @@ void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
         }
 
         emit_run(c, t0, start + done, k, eff, phalf);
+        if (c->any_wide) {
+            widen_run(c, start + done, k);
+        }
 
         c->seg_remaining -= k;
         done             += k;

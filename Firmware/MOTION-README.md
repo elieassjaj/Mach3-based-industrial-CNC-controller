@@ -77,6 +77,22 @@ is lower still, say so in `main.c` and get more CPU back:
 stepgen_configure_max_rate(500000u);    /* 500 kHz ceiling -> 1 MHz tick */
 ```
 
+Since ADR-018 each axis can have its own maximum, and that one number also
+decides the STEP pulse width and the DIR setup/hold times of the axis (a
+slower axis gets a wider pulse and longer setup/hold, a faster one the
+opposite, between the documented bounds):
+
+```c
+const uint32_t hz[MOTION_AXIS_COUNT] = { 200000u, 200000u, 200000u, 50000u, 50000u };
+stepgen_configure_axis_rates(hz);       /* SAFE_IDLE only; tick = 2 x fastest */
+stepgen_axis_timing_t t;
+stepgen_get_axis_timing(MOTION_AXIS_A, &t);   /* width_ns, guard_ticks, ... */
+```
+
+A segment faster than its axis' maximum is rejected. The spread between the
+fastest and the slowest axis is limited to about 100 : 1 at the default ring.
+The values are host-computed; hardware validation is HV-60 (NOT RUN).
+
 | Configured max | Base tick | Relative refill cost |
 |---|---|---|
 | 2 MHz (original design, `-DMOTION_STEP_RATE_MAX_HZ=2000000u`) | 4 MHz | 2.00 |

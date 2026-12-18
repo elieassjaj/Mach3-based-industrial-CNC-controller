@@ -206,7 +206,7 @@ static void hv06_en_polarity(void)
  * stores their addresses into this volatile global, which the compiler
  * cannot fold away at any optimisation level, so they stay in any image
  * that carries the self-test (CNC_RUN_SELFTEST_AT_BOOT=1). */
-volatile uintptr_t g_stepgen_stim_keep[3];
+volatile uintptr_t g_stepgen_stim_keep[6];
 
 bool stepgen_selftest_run_all(void)
 {
@@ -214,6 +214,9 @@ bool stepgen_selftest_run_all(void)
     g_stepgen_stim_keep[0] = (uintptr_t)&stepgen_stim_max_rate;
     g_stepgen_stim_keep[1] = (uintptr_t)&stepgen_stim_dir_reversal;
     g_stepgen_stim_keep[2] = (uintptr_t)&stepgen_stim_mixed_rates;
+    g_stepgen_stim_keep[3] = (uintptr_t)&stepgen_stim_set_rates;
+    g_stepgen_stim_keep[4] = (uintptr_t)&stepgen_stim_dump_timing;
+    g_stepgen_stim_keep[5] = (uintptr_t)&stepgen_stim_dir_reversal_axis;
 
     /* First, before any test drives the pins: it reads the boot state. */
     hv06_en_polarity();
@@ -316,6 +319,35 @@ static bool queue_constant(const double hz[MOTION_AXIS_COUNT], uint32_t seconds)
     return true;
 }
 
+/* Every stimulus runs each axis at ITS OWN configured maximum (ADR-018), so
+ * the same call is a valid stimulus for any profile; with the default
+ * profile that is the ceiling for all five axes, as before. */
+
+stepgen_axis_timing_t g_stepgen_stim_timing[MOTION_AXIS_COUNT];
+
+void stepgen_stim_dump_timing(void)
+{
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        (void)stepgen_get_axis_timing(a, &g_stepgen_stim_timing[a]);
+    }
+}
+
+bool stepgen_stim_set_rates(uint32_t x, uint32_t y, uint32_t z,
+                            uint32_t a, uint32_t b)
+{
+    stepgen_status_t st;
+    stepgen_get_status(&st);
+    /* A previous stimulus leaves the engine READY; reconfiguring needs
+     * SAFE_IDLE. */
+    if (st.state == STEPGEN_STATE_READY && !stepgen_disable_drives()) {
+        return false;
+    }
+    const uint32_t hz[MOTION_AXIS_COUNT] = { x, y, z, a, b };
+    const bool ok = stepgen_configure_axis_rates(hz);
+    stepgen_stim_dump_timing();
+    return ok;
+}
+
 bool stepgen_stim_max_rate(uint32_t n_axes, uint32_t seconds)
 {
     double hz[MOTION_AXIS_COUNT] = {0};
@@ -323,21 +355,25 @@ bool stepgen_stim_max_rate(uint32_t n_axes, uint32_t seconds)
         return false;
     }
     for (uint32_t a = 0; a < n_axes; a++) {
-        hz[a] = (double)stepgen_max_rate_hz();
+        hz[a] = (double)stepgen_axis_max_rate_hz(a);
     }
     return queue_constant(hz, seconds);
 }
 
-bool stepgen_stim_dir_reversal(uint32_t seconds)
+bool stepgen_stim_dir_reversal_axis(uint32_t axis, uint32_t seconds)
 {
+    if (axis >= MOTION_AXIS_COUNT) {
+        return false;
+    }
     motion_segment_t fwd, rev;
     const uint32_t tick_hz = stepgen_port_get_tick_hz();
     uint64_t remaining = (uint64_t)tick_hz * seconds;
 
     memset(&fwd, 0, sizeof(fwd));
     memset(&rev, 0, sizeof(rev));
-    fwd.rate[MOTION_AXIS_Y] =  stepgen_rate_from_hz((double)stepgen_max_rate_hz());
-    rev.rate[MOTION_AXIS_Y] = -stepgen_rate_from_hz((double)stepgen_max_rate_hz());
+    const double a_max = (double)stepgen_axis_max_rate_hz(axis);
+    fwd.rate[axis] =  stepgen_rate_from_hz(a_max);
+    rev.rate[axis] = -stepgen_rate_from_hz(a_max);
     /* Slower than one ring period, which is ADR-006's operating regime. */
     fwd.duration_ticks = 2u * STEPGEN_RING_TICKS;
     rev.duration_ticks = 2u * STEPGEN_RING_TICKS;
@@ -361,17 +397,25 @@ bool stepgen_stim_dir_reversal(uint32_t seconds)
     return true;
 }
 
+bool stepgen_stim_dir_reversal(uint32_t seconds)
+{
+    return stepgen_stim_dir_reversal_axis(MOTION_AXIS_Y, seconds);
+}
+
 bool stepgen_stim_mixed_rates(uint32_t seconds)
 {
     /* Deliberately incommensurate, so the relationship between axes is
      * exercised at every relative phase rather than only when they happen
      * to step together. */
-    /* Relative to the configured ceiling C (1 MHz: 1,000,000 / 999,999 /
-     * 500,000 / 333,334 / 166,665). */
-    const double c = (double)stepgen_max_rate_hz();
-    const double hz[MOTION_AXIS_COUNT] = {
-        c, c - 1.0, c / 2.0, (double)(stepgen_max_rate_hz() / 3u + 1u),
-        (double)(stepgen_max_rate_hz() / 6u - 1u)
-    };
+    /* Relative to each axis' own maximum M (default profile, M = 1 MHz:
+     * 1,000,000 / 999,999 / 500,000 / 333,334 / 166,665). */
+    double hz[MOTION_AXIS_COUNT];
+    static const double num[MOTION_AXIS_COUNT]  = { 1.0, 1.0, 0.5, 1.0 / 3.0, 1.0 / 6.0 };
+    static const double offs[MOTION_AXIS_COUNT] = { 0.0, -1.0, 0.0, 1.0, -1.0 };
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        const uint32_t m = stepgen_axis_max_rate_hz(a);
+        hz[a] = (double)(uint32_t)((double)m * num[a]) + offs[a];
+        if (hz[a] > (double)m) { hz[a] = (double)m; }
+    }
     return queue_constant(hz, seconds);
 }

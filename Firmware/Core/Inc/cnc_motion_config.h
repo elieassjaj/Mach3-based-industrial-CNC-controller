@@ -45,7 +45,8 @@
  * a RESET tick, so the tick must be twice the ceiling. At the 1 MHz ceiling
  * that is a 2 MHz tick / 500 ns, which also yields a 500 ns pulse, 400 ns
  * above the §5 minimum. (ADR-004 as written chose 4 MHz / 250 ns for the
- * original 2 MHz ceiling.)                                                 */
+ * original 2 MHz ceiling.) ADR-018: the tick follows the FASTEST configured
+ * axis; a slower axis is wider than one tick (see the timing rule below).  */
 #define STEPGEN_TICK_HZ             (2u * MOTION_STEP_RATE_MAX_HZ)
 
 #define STEPGEN_TICK_PS             (1000000000000ull / STEPGEN_TICK_HZ)
@@ -81,15 +82,38 @@ _Static_assert(STEPGEN_TIMER_CLK_HZ / STEPGEN_TICK_HZ >= 2u &&
                STEPGEN_TIMER_CLK_HZ / STEPGEN_TICK_HZ <= 65536u,
                "TIM8 ARR + 1 must be in 2..65536");
 
-/* ------------------------------------------------------------ DIR guard - */
-/* ADR-006: g leading ticks of the target half are reserved idle for a
- * reversing axis. The ADR proves g=2 sufficient against a worst-case
- * software latency L ~ 502 ns and adopts g=3. That is a margin of 498 ns at
- * the original 250 ns tick and 998 ns at the 500 ns tick of ADR-017: the
- * guard is counted in ticks, so a slower tick makes it more conservative in
- * time, never less.                                                        */
-#ifndef STEPGEN_DIR_GUARD_TICKS
-#define STEPGEN_DIR_GUARD_TICKS     3u
+/* ----------------------------------------- STEP/DIR timing rule (ADR-018) */
+/* The STEP pulse width and the DIR setup/hold times are NOT fixed numbers of
+ * ticks. They are derived, per axis, from the axis' configured maximum step
+ * rate f (stepgen_configure_axis_rates()), by one rule:
+ *
+ *      P      = 1 / f                       shortest step period
+ *      width  = P / 2                       50 % duty at the axis maximum
+ *      setup  = hold = P                    one full period
+ *
+ * each clamped to the bounds below. A slower axis therefore gets a wider
+ * pulse and longer setup/hold; a faster one a narrower pulse and shorter
+ * setup/hold, down to one tick and the FIXED minimums.
+ *
+ * MIN bounds are the FIXED requirements above (the width minimum is in
+ * practice one tick, 500 ns at the 1 MHz ceiling, which is also the only
+ * width measured on hardware so far - HV-10..HV-13). MAX bounds are
+ * ADR-018 owner decisions: nothing in the earlier documents bounds these
+ * from above, and a value is only HARDWARE-VALIDATED once its HV test has
+ * been run and reported (Docs/HARDWARE-VALIDATION.md).                    */
+#define MOTION_STEP_WIDTH_MAX_NS    100000u             /* ADR-018          */
+#define MOTION_DIR_SETUP_MAX_NS     200000u             /* ADR-018          */
+#define MOTION_DIR_HOLD_MAX_NS      200000u             /* ADR-018          */
+
+/* Worst-case software latency L from the half-boundary IRQ to the GPIOD
+ * write landing on the pins. ADR-006 budgeted 502 ns; HV-14 measured
+ * about 1.6 us (setup 375 ns = 4 x 500 ns - L, no load, no Ethernet). 2 us
+ * keeps a margin over the measurement. It is a budget, not a measurement
+ * under load: HV-15 / HV-43 must re-check it. It only ever lengthens the
+ * leading guard, so too large a value costs reversal latency, never
+ * setup margin.                                                            */
+#ifndef STEPGEN_DIR_LATENCY_NS
+#define STEPGEN_DIR_LATENCY_NS      2000u
 #endif
 
 /* -------------------------------------------------------- STEP DMA ring - */

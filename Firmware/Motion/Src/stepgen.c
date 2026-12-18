@@ -77,8 +77,6 @@ _Static_assert((STEPGEN_RING_TICKS & (STEPGEN_RING_TICKS - 1u)) == 0u,
                "ring size must be a power of two");
 _Static_assert(STEPGEN_TICK_HZ == 2u * MOTION_STEP_RATE_MAX_HZ,
                "a one-tick pulse requires tick = 2 x max step rate");
-_Static_assert(STEPGEN_HALF_TICKS > STEPGEN_DIR_GUARD_TICKS,
-               "the DIR guard must fit inside a ring half");
 
 /* ---------------------------------------------------------------------- */
 /* ADR-010 fault handling                                                  */
@@ -191,22 +189,62 @@ bool stepgen_init(void)
     return true;
 }
 
-bool stepgen_configure_max_rate(uint32_t max_step_rate_hz)
+bool stepgen_configure_axis_rates(const uint32_t max_rate_hz[MOTION_AXIS_COUNT])
 {
     if (g_state != STEPGEN_STATE_SAFE_IDLE) {
         return false;                    /* only while stopped */
     }
-    if (max_step_rate_hz == 0u || max_step_rate_hz > MOTION_STEP_RATE_MAX_HZ) {
-        return false;
+    uint32_t fastest = 0u;
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        if (max_rate_hz[a] == 0u || max_rate_hz[a] > MOTION_STEP_RATE_MAX_HZ) {
+            return false;
+        }
+        if (max_rate_hz[a] > fastest) { fastest = max_rate_hz[a]; }
     }
-    /* A STEP pulse is one tick wide and must be followed by at least one
-     * low tick, so the tick has to be twice the maximum rate. */
-    return stepgen_port_set_tick_hz(2u * max_step_rate_hz);
+    /* The fastest axis needs a one-tick pulse and a one-tick gap, so the
+     * tick is twice its rate. Every slower axis is then a whole number of
+     * ticks wide (ADR-018). Everything is computed and checked BEFORE
+     * anything is changed, so a rejected call leaves the old setup intact. */
+    const uint32_t tick_hz = 2u * fastest;
+    stepgen_axis_timing_t t[MOTION_AXIS_COUNT];
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        if (!stepgen_timing_compute(max_rate_hz[a], tick_hz, g_core.half_ticks, &t[a])) {
+            return false;
+        }
+    }
+    if (!stepgen_port_set_tick_hz(tick_hz)) {
+        return false;                    /* not an exact divider of the clock */
+    }
+    stepgen_core_set_timing(&g_core, t);
+    return true;
+}
+
+bool stepgen_configure_max_rate(uint32_t max_step_rate_hz)
+{
+    const uint32_t all[MOTION_AXIS_COUNT] = {
+        max_step_rate_hz, max_step_rate_hz, max_step_rate_hz,
+        max_step_rate_hz, max_step_rate_hz
+    };
+    return stepgen_configure_axis_rates(all);
 }
 
 uint32_t stepgen_max_rate_hz(void)
 {
     return stepgen_port_get_tick_hz() / 2u;
+}
+
+uint32_t stepgen_axis_max_rate_hz(uint32_t axis)
+{
+    return (axis < MOTION_AXIS_COUNT) ? g_core.timing[axis].max_rate_hz : 0u;
+}
+
+bool stepgen_get_axis_timing(uint32_t axis, stepgen_axis_timing_t *out)
+{
+    if (axis >= MOTION_AXIS_COUNT || out == NULL) {
+        return false;
+    }
+    *out = g_core.timing[axis];
+    return true;
 }
 
 bool stepgen_enable_drives(void)
@@ -216,6 +254,16 @@ bool stepgen_enable_drives(void)
     }
     stepgen_port_set_enable(true);
     g_state = STEPGEN_STATE_READY;
+    return true;
+}
+
+bool stepgen_disable_drives(void)
+{
+    if (g_state != STEPGEN_STATE_READY) {
+        return false;                    /* not while the timebase runs */
+    }
+    stepgen_port_set_enable(false);
+    g_state = STEPGEN_STATE_SAFE_IDLE;
     return true;
 }
 
@@ -311,8 +359,8 @@ bool stepgen_clear_emergency_stop(void)
 
 bool stepgen_submit_segment(const motion_segment_t *seg)
 {
-    if (!stepgen_core_validate_segment(seg)) {
-        return false;
+    if (!stepgen_core_segment_ok(&g_core, seg)) {
+        return false;                    /* includes the per-axis maximum */
     }
     if (g_state != STEPGEN_STATE_READY && g_state != STEPGEN_STATE_RUNNING) {
         return false;

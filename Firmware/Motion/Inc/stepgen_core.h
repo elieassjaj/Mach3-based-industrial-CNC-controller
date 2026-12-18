@@ -15,22 +15,42 @@
  *       | (reset bits of all five STEP pins, in BSRR[31:16])
  *     BSRR gives BS priority over BR for the same pin, so one write both
  *     raises the stepping axes and lowers the rest. The waveform is
- *     self-clearing: a pulse is exactly one tick and cannot stretch or
- *     latch high if the CPU stalls.
+ *     self-clearing: every word carries the reset bits of all five STEP
+ *     pins, so a pulse can never latch high if the CPU stalls.
  *
- *   - Rate magnitude is clamped to 2^31 (= tick/2), which makes two
- *     consecutive stepping ticks impossible, so every pulse is followed by
- *     at least one low tick: 500 ns high / 500 ns low at the 1 MHz ceiling
-     (2 MHz tick, ADR-017).
+ *   - A pulse is width_ticks words wide (ADR-018). The DDA still produces a
+ *     one-tick event; widen_run() repeats the set bit over the following
+ *     width_ticks - 1 words (the repeat is harmless: BS has priority, the
+ *     pin is simply held). width_ticks is 1 for an axis whose maximum rate
+ *     is tick/2, which is the case the tick itself is derived from, and the
+ *     portable/asm emission loop is then the only code that runs.
+ *
+ *   - Rate magnitude is clamped per axis to its configured maximum (and
+ *     globally to 2^31 = tick/2). The width is chosen as half the shortest
+ *     period, so every pulse is followed by at least as long a low time:
+ *     500 ns high / 500 ns low at the 1 MHz ceiling (2 MHz tick, ADR-017),
+ *     2.5 us / 2.5 us for a 200 kHz axis (ADR-018).
  *
  *   - All five STEP pins are on GPIOA (ADR-005), so a multi-axis tick is a
  *     single bus cycle with no cross-port skew whatsoever.
  *
  * DIR (ADR-006) is NOT in the DMA stream. A reversal is *armed* while the
  * target half is being filled, and the GPIOD write happens at *play time*,
- * as the first action of the boundary interrupt for that half. The first
- * STEPGEN_DIR_GUARD_TICKS ticks of the target half are reserved idle for
- * the reversing axis, which is what buys the setup margin.
+ * as the first action of the boundary interrupt for that half. Two windows
+ * keep the DIR edge away from the STEP edges (ADR-018, per axis):
+ *
+ *   - a LEADING guard of guard_ticks at the start of the target half, which
+ *     buys the setup margin even when the write is late by up to the
+ *     STEPGEN_DIR_LATENCY_NS budget, and
+ *   - a TRAILING quiet window of trail_ticks before the half boundary in
+ *     which no pulse may start, which buys the hold margin without relying
+ *     on the (short, load-dependent) software latency. The target half is
+ *     chosen so that window is free; this may defer a reversal by one more
+ *     half.
+ *
+ * Setup is measured from the DIR change to the next STEP rising edge, hold
+ * from the FALLING edge of the last pulse to the DIR change (the strictest
+ * reading: a driver that samples DIR on the rising edge is satisfied too).
  */
 #ifndef STEPGEN_CORE_H
 #define STEPGEN_CORE_H
@@ -38,9 +58,39 @@
 #include "motion_types.h"
 #include "motion_segment_queue.h"
 
+/**
+ * Derived STEP/DIR timing of one axis (ADR-018), all in base ticks of the
+ * tick it was computed for. Produced by stepgen_timing_compute().
+ */
+typedef struct {
+    uint32_t max_rate_hz;       /**< the configured per-axis maximum        */
+    uint32_t max_inc;           /**< same, as a Q32 increment (<= 2^31)     */
+    uint32_t width_ticks;       /**< STEP high time, >= 1                   */
+    uint32_t guard_ticks;       /**< g: idle ticks after the DIR write      */
+    uint32_t trail_ticks;       /**< q: no pulse START this close before it */
+    uint32_t width_ns;          /**< width_ticks in ns (nominal)            */
+    uint32_t setup_req_ns;      /**< requested DIR setup                    */
+    uint32_t hold_req_ns;       /**< requested DIR hold                     */
+    uint32_t setup_min_ns;      /**< guaranteed setup at L = latency budget */
+    uint32_t hold_min_ns;       /**< guaranteed hold at L = 0               */
+} stepgen_axis_timing_t;
+
+/**
+ * The ADR-018 rule. Pure function (no hardware, no state), so the host
+ * suite checks it exhaustively.
+ *
+ * @param max_rate_hz  the axis' configured maximum step rate, > 0
+ * @param tick_hz      the base tick the engine will run at
+ * @param half_ticks   ring half size, in ticks
+ * @return false if the rate is above tick/2, or the guard and trailing
+ *         windows together would not fit in one ring half.
+ */
+bool stepgen_timing_compute(uint32_t max_rate_hz, uint32_t tick_hz,
+                            uint32_t half_ticks, stepgen_axis_timing_t *out);
+
 typedef struct {
     uint32_t phase;             /**< DDA accumulator                        */
-    uint32_t inc;               /**< |rate|, <= STEPGEN_RATE_MAX_Q32        */
+    uint32_t inc;               /**< |rate|, <= the axis cap                */
     int8_t   dir_sign;          /**< -1 / 0 / +1, commanded motion sign     */
     uint8_t  dir_level;         /**< level currently on the DIR pin         */
     uint8_t  dir_known;         /**< a DIR level has been committed once    */
@@ -48,6 +98,9 @@ typedef struct {
     uint8_t  armed_level;       /**< level to write at the target half      */
     uint32_t armed_half;        /**< logical half index this is armed for   */
     uint32_t block_until_tick;  /**< no STEP before this absolute tick      */
+    uint32_t last_step_tick;    /**< absolute tick the last pulse STARTED   */
+    uint32_t hi_left;           /**< pulse ticks still owed to the next fill*/
+    uint8_t  has_last_step;     /**< last_step_tick is valid                */
     int64_t  pos_planned;       /**< steps written into the ring (ADR-009)  */
     int64_t  pos_output;        /**< steps the DMA has actually emitted     */
     int32_t  steps_in_half[2];  /**< staged step delta per physical half    */
@@ -58,7 +111,8 @@ typedef struct {
     stepgen_axis_config_t   axis_cfg[MOTION_AXIS_COUNT];
     uint16_t                step_mask;
     uint16_t                dir_mask;
-    uint32_t                guard_ticks;
+    stepgen_axis_timing_t   timing[MOTION_AXIS_COUNT];
+    bool                    any_wide;       /**< some axis has width > 1    */
     bool                    cfg_ok;
 
     /* DMA ring (owned by the port) ----------------------------------- */
@@ -95,6 +149,16 @@ void stepgen_core_init(stepgen_core_t              *c,
                        uint32_t                     ring_ticks);
 
 bool stepgen_core_validate_segment(const motion_segment_t *seg);
+
+/** validate_segment() plus the per-axis maximum rates (ADR-018). */
+bool stepgen_core_segment_ok(const stepgen_core_t *c, const motion_segment_t *seg);
+
+/**
+ * Install the derived timing of every axis at once. Only legal while the
+ * engine is stopped. Takes effect at the next fill.
+ */
+void stepgen_core_set_timing(stepgen_core_t *c,
+                             const stepgen_axis_timing_t t[MOTION_AXIS_COUNT]);
 
 /** Reset the logical half counters. Only legal while stopped. */
 void stepgen_core_rewind(stepgen_core_t *c);
