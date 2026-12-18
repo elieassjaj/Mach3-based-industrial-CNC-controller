@@ -39,12 +39,17 @@ static void spin_cycles(uint32_t n)
  * ---------------------------------------------------------------------- */
 static void hv00_dma_path(void)
 {
+    /* NDTR counts a CIRCULAR ring, so the difference is only meaningful
+     * modulo STEPGEN_RING_TICKS. The window is therefore 250 us, not 1 ms:
+     * at the 2 MHz tick 1 ms is 2000 transfers, which wraps the 1024-word
+     * ring and reads back as 2000 - 1024 = 976 (a false FAIL, seen on the
+     * first board run). 250 us is 500 transfers, comfortably inside the ring. */
     const uint32_t tick_hz = stepgen_port_get_tick_hz();
-    const uint32_t expect  = tick_hz / 1000u;     /* transfers in 1 ms */
+    const uint32_t expect  = tick_hz / 4000u;     /* transfers in 250 us */
 
     stepgen_port_start();
     const uint32_t before = stepgen_port_ndtr();
-    spin_cycles(STEPGEN_TIM_CLK_HZ / 1000u);
+    spin_cycles(STEPGEN_TIM_CLK_HZ / 4000u);
     const uint32_t after  = stepgen_port_ndtr();
     stepgen_port_stop();
 
@@ -86,11 +91,17 @@ static void hv01_bsrr_priority(void)
 /* ---------------------------------------------------------------------- */
 static void hv02_tick_frequency(void)
 {
+    /* Compare against the tick the engine is CONFIGURED for, not the
+     * compile-time default: stepgen_configure_max_rate() may legally have
+     * lowered it, and the timer must then agree with that, not with
+     * STEPGEN_TICK_HZ. At the default ceiling this is 2 MHz (ARR = 83). */
+    const uint32_t expect = stepgen_port_get_tick_hz();
     const uint32_t arr    = STEPGEN_TIM->ARR;
     const uint32_t actual = STEPGEN_TIM_CLK_HZ / (arr + 1u);
     const bool exact = (actual * (arr + 1u) == STEPGEN_TIM_CLK_HZ)
-                    && (actual == STEPGEN_TICK_HZ);
-    record(HV_02_TICK_FREQUENCY, exact, actual, STEPGEN_TICK_HZ);
+                    && (actual == expect)
+                    && (arr == STEPGEN_TIM_ARR_FOR(expect));
+    record(HV_02_TICK_FREQUENCY, exact, actual, expect);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -135,9 +146,17 @@ static void hv04_refill_cost(void)
 static void hv05_estop_latency(void)
 {
     stepgen_port_start();
+    /* Interrupts masked around the measured call: any ISR that lands inside
+     * the window (Ethernet, SysTick, EXTI) is counted in DWT->CYCCNT and
+     * would be mistaken for the stop path's own cost (first board run read
+     * 8716 cycles). The ISR entry latency is a different quantity - HV-18 /
+     * ESTOP-0x measure it on a scope. */
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     const uint32_t t0 = DWT->CYCCNT;
     stepgen_port_emergency_stop();
     const uint32_t cycles = DWT->CYCCNT - t0;
+    if (primask == 0u) { __enable_irq(); }
 
     /* Must fit inside one base tick, so no STEP edge can be emitted after
      * the stop begins. */
@@ -146,11 +165,61 @@ static void hv05_estop_latency(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* HV-06  EN polarity agrees with the board and with CubeMX.               */
+/* ---------------------------------------------------------------------- */
+/*
+ * Two failures, both of which leave the drives energised when the firmware
+ * believes they are off:
+ *
+ *   bit 0  PD15 was already an output at the ENABLED level when
+ *          stepgen_init() took over. MX_GPIO_Init() applies CubeMX's
+ *          initial level about two seconds earlier, so CNC_EN_ACTIVE_HIGH
+ *          and that level disagree (cnc_motion_config.h explains the fix).
+ *   bit 1  PD15 is not at the disabled level now, in SAFE_IDLE. This would
+ *          mean something other than the engine is driving the pin.
+ *
+ * `expected` carries CNC_EN_ACTIVE_HIGH, so the result records which
+ * polarity the build was tested with.
+ */
+static void hv06_en_polarity(void)
+{
+    uint32_t detail = 0u;
+
+    if (stepgen_port_en_enabled_at_boot()) {
+        detail |= 1u;
+    }
+
+    const bool pin_high = (STEPGEN_GPIO_EN->ODR & EN_PIN_MASK_GPIOD) != 0u;
+    if (stepgen_en_enabled_from_pin(pin_high, CNC_EN_ACTIVE_HIGH != 0)) {
+        detail |= 2u;
+    }
+
+    record(HV_06_EN_POLARITY, detail == 0u, detail,
+           (uint32_t)CNC_EN_ACTIVE_HIGH);
+}
+
+/* ---------------------------------------------------------------------- */
+
+/* The stimulus functions are only ever `call`ed from a debugger, so nothing
+ * references them and --gc-sections would drop them ("No symbol
+ * stepgen_stim_max_rate in current context"). stepgen_selftest_run_all()
+ * stores their addresses into this volatile global, which the compiler
+ * cannot fold away at any optimisation level, so they stay in any image
+ * that carries the self-test (CNC_RUN_SELFTEST_AT_BOOT=1). */
+volatile uintptr_t g_stepgen_stim_keep[6];
 
 bool stepgen_selftest_run_all(void)
 {
     memset(s_res, 0, sizeof(s_res));
+    g_stepgen_stim_keep[0] = (uintptr_t)&stepgen_stim_max_rate;
+    g_stepgen_stim_keep[1] = (uintptr_t)&stepgen_stim_dir_reversal;
+    g_stepgen_stim_keep[2] = (uintptr_t)&stepgen_stim_mixed_rates;
+    g_stepgen_stim_keep[3] = (uintptr_t)&stepgen_stim_set_rates;
+    g_stepgen_stim_keep[4] = (uintptr_t)&stepgen_stim_dump_timing;
+    g_stepgen_stim_keep[5] = (uintptr_t)&stepgen_stim_dir_reversal_axis;
 
+    /* First, before any test drives the pins: it reads the boot state. */
+    hv06_en_polarity();
     hv02_tick_frequency();
     hv01_bsrr_priority();
     hv03_sram2_placement();
@@ -171,6 +240,54 @@ const stepgen_hv_result_t *stepgen_selftest_results(void) { return s_res; }
 /* Instrument stimulus patterns                                            */
 /* ---------------------------------------------------------------------- */
 
+/* The stimulus functions return as soon as the LAST segment is queued, which
+ * is up to MOTION_SEGMENT_QUEUE_DEPTH segments (about 16 ms at the 1 MHz
+ * variant) before it has played. Called from a debugger, the core is then
+ * halted while the DMA keeps replaying the last ring: extra, uncounted
+ * pulses on the pins, and an underrun fault on resume. That made the
+ * pulse count of a capture unusable (HV-11, 2026-12-17: 10,040,061 edges
+ * against 9,983,230 emitted).
+ *
+ * So: queue a full queue of idle (zero-rate) segments, which forces every
+ * real segment into the ring; let the ring flush; then stop the timer, so
+ * nothing is left to replay. The pins and the count then match the request
+ * exactly, and the target can be resumed without a fault. */
+static void finish_stimulus(uint32_t next_seq)
+{
+    motion_segment_t idle;
+    memset(&idle, 0, sizeof(idle));
+    idle.duration_ticks = STEPGEN_HALF_TICKS;
+
+    for (uint32_t i = 0; i < MOTION_SEGMENT_QUEUE_DEPTH; ) {
+        if (stepgen_queue_free() == 0u) {
+            continue;
+        }
+        idle.seq = next_seq;
+        if (stepgen_submit_segment(&idle)) {
+            next_seq++;
+            i++;
+        }
+    }
+    /* Every real segment is now in the ring or already played; the ring
+     * leads playback by at most one ring (0.5 ms). 5 ms is well inside the
+     * ~16 ms of idle still queued, so no starvation can occur here. */
+    spin_cycles(STEPGEN_TIM_CLK_HZ / 200u);
+    stepgen_stop();
+}
+
+/* finish_stimulus() leaves the engine READY (drives enabled, timer stopped),
+ * so a second stimulus in the same debug session starts from READY rather
+ * than SAFE_IDLE. */
+static bool begin_stimulus(void)
+{
+    stepgen_status_t st;
+    stepgen_get_status(&st);
+    if (st.state == STEPGEN_STATE_SAFE_IDLE && !stepgen_enable_drives()) {
+        return false;
+    }
+    return stepgen_start();
+}
+
 static bool queue_constant(const double hz[MOTION_AXIS_COUNT], uint32_t seconds)
 {
     motion_segment_t seg;
@@ -181,7 +298,7 @@ static bool queue_constant(const double hz[MOTION_AXIS_COUNT], uint32_t seconds)
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         seg.rate[a] = stepgen_rate_from_hz(hz[a]);
     }
-    if (!stepgen_enable_drives() || !stepgen_start()) {
+    if (!begin_stimulus()) {
         return false;
     }
     /* Keep the queue fed for the whole capture. The engine runs from DMA
@@ -198,7 +315,37 @@ static bool queue_constant(const double hz[MOTION_AXIS_COUNT], uint32_t seconds)
             remaining -= d;
         }
     }
+    finish_stimulus(seg.seq);
     return true;
+}
+
+/* Every stimulus runs each axis at ITS OWN configured maximum (ADR-018), so
+ * the same call is a valid stimulus for any profile; with the default
+ * profile that is the ceiling for all five axes, as before. */
+
+stepgen_axis_timing_t g_stepgen_stim_timing[MOTION_AXIS_COUNT];
+
+void stepgen_stim_dump_timing(void)
+{
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        (void)stepgen_get_axis_timing(a, &g_stepgen_stim_timing[a]);
+    }
+}
+
+bool stepgen_stim_set_rates(uint32_t x, uint32_t y, uint32_t z,
+                            uint32_t a, uint32_t b)
+{
+    stepgen_status_t st;
+    stepgen_get_status(&st);
+    /* A previous stimulus leaves the engine READY; reconfiguring needs
+     * SAFE_IDLE. */
+    if (st.state == STEPGEN_STATE_READY && !stepgen_disable_drives()) {
+        return false;
+    }
+    const uint32_t hz[MOTION_AXIS_COUNT] = { x, y, z, a, b };
+    const bool ok = stepgen_configure_axis_rates(hz);
+    stepgen_stim_dump_timing();
+    return ok;
 }
 
 bool stepgen_stim_max_rate(uint32_t n_axes, uint32_t seconds)
@@ -208,26 +355,30 @@ bool stepgen_stim_max_rate(uint32_t n_axes, uint32_t seconds)
         return false;
     }
     for (uint32_t a = 0; a < n_axes; a++) {
-        hz[a] = (double)MOTION_STEP_RATE_MAX_HZ;
+        hz[a] = (double)stepgen_axis_max_rate_hz(a);
     }
     return queue_constant(hz, seconds);
 }
 
-bool stepgen_stim_dir_reversal(uint32_t seconds)
+bool stepgen_stim_dir_reversal_axis(uint32_t axis, uint32_t seconds)
 {
+    if (axis >= MOTION_AXIS_COUNT) {
+        return false;
+    }
     motion_segment_t fwd, rev;
     const uint32_t tick_hz = stepgen_port_get_tick_hz();
     uint64_t remaining = (uint64_t)tick_hz * seconds;
 
     memset(&fwd, 0, sizeof(fwd));
     memset(&rev, 0, sizeof(rev));
-    fwd.rate[MOTION_AXIS_Y] =  stepgen_rate_from_hz((double)MOTION_STEP_RATE_MAX_HZ);
-    rev.rate[MOTION_AXIS_Y] = -stepgen_rate_from_hz((double)MOTION_STEP_RATE_MAX_HZ);
+    const double a_max = (double)stepgen_axis_max_rate_hz(axis);
+    fwd.rate[axis] =  stepgen_rate_from_hz(a_max);
+    rev.rate[axis] = -stepgen_rate_from_hz(a_max);
     /* Slower than one ring period, which is ADR-006's operating regime. */
     fwd.duration_ticks = 2u * STEPGEN_RING_TICKS;
     rev.duration_ticks = 2u * STEPGEN_RING_TICKS;
 
-    if (!stepgen_enable_drives() || !stepgen_start()) {
+    if (!begin_stimulus()) {
         return false;
     }
     uint32_t seq = 0;
@@ -242,7 +393,13 @@ bool stepgen_stim_dir_reversal(uint32_t seconds)
             remaining = (remaining > used) ? (remaining - used) : 0u;
         }
     }
+    finish_stimulus(seq);
     return true;
+}
+
+bool stepgen_stim_dir_reversal(uint32_t seconds)
+{
+    return stepgen_stim_dir_reversal_axis(MOTION_AXIS_Y, seconds);
 }
 
 bool stepgen_stim_mixed_rates(uint32_t seconds)
@@ -250,8 +407,15 @@ bool stepgen_stim_mixed_rates(uint32_t seconds)
     /* Deliberately incommensurate, so the relationship between axes is
      * exercised at every relative phase rather than only when they happen
      * to step together. */
-    const double hz[MOTION_AXIS_COUNT] = {
-        2000000.0, 1999999.0, 1000000.0, 666667.0, 333331.0
-    };
+    /* Relative to each axis' own maximum M (default profile, M = 1 MHz:
+     * 1,000,000 / 999,999 / 500,000 / 333,334 / 166,665). */
+    double hz[MOTION_AXIS_COUNT];
+    static const double num[MOTION_AXIS_COUNT]  = { 1.0, 1.0, 0.5, 1.0 / 3.0, 1.0 / 6.0 };
+    static const double offs[MOTION_AXIS_COUNT] = { 0.0, -1.0, 0.0, 1.0, -1.0 };
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        const uint32_t m = stepgen_axis_max_rate_hz(a);
+        hz[a] = (double)(uint32_t)((double)m * num[a]) + offs[a];
+        if (hz[a] > (double)m) { hz[a] = (double)m; }
+    }
     return queue_constant(hz, seconds);
 }

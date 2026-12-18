@@ -11,37 +11,62 @@
 
 #include "motion_types.h"
 #include "motion_segment_queue.h"
+#include "stepgen_core.h"      /* stepgen_axis_timing_t */
 
 /** Initialise engine and hardware. Ends in SAFE_IDLE with drives disabled. */
 bool stepgen_init(void);
 
 /**
- * Set the machine's maximum per-axis STEP rate, which selects the engine
- * base tick (tick = 2 x max_step_rate_hz).
+ * Set the maximum STEP rate of every axis individually (ADR-018).
  *
- * This is the one lever that trades capability for CPU. The refill cost is
- * proportional to the TICK rate, not to how fast the axes are actually
- * commanded to move: at a fixed 4 MHz tick the engine costs the same
- * whether an axis is running at 2 MHz or at 100 Hz. So a machine that
- * never needs 2 MHz should say so here and get the CPU back.
+ * This one call decides three things, all derived from the rates:
  *
- *     max rate    tick      refill cost (relative)
- *     2 MHz       4 MHz     1.00   <- the project ceiling
- *     1 MHz       2 MHz     0.50
- *     500 kHz     1 MHz     0.25
+ *   - the engine base tick: tick = 2 x the FASTEST axis. The refill cost is
+ *     proportional to the tick rate, not to how fast an axis is commanded
+ *     to move, so a machine that never needs the full ceiling should say
+ *     so here and get the CPU back:
+ *
+ *         fastest axis   tick      refill cost (relative to the 1 MHz ceiling)
+ *         1 MHz          2 MHz     1.00   <- the STM32F407xx variant ceiling
+ *         500 kHz        1 MHz     0.50
+ *         250 kHz        500 kHz   0.25
+ *
+ *   - for every axis, the STEP pulse width and the DIR setup and hold
+ *     times: width = half the shortest period, setup = hold = the shortest
+ *     period, each within the bounds in cnc_motion_config.h. A slower
+ *     axis gets wider pulses and longer setup/hold. See
+ *     stepgen_get_axis_timing() for the resulting numbers.
+ *
+ *   - the largest rate a segment may command on that axis: a segment above
+ *     it is rejected by stepgen_submit_segment().
  *
  * Only exact integer dividers of the timer clock are accepted, so no
- * commanded feed rate ever carries a systematic divider error. Legal only
- * while stopped (SAFE_IDLE). Rates above MOTION_STEP_RATE_MAX_HZ are
- * rejected.
+ * commanded feed rate ever carries a systematic divider error. Rejected
+ * (and nothing changed) if any rate is 0 or above MOTION_STEP_RATE_MAX_HZ,
+ * if the engine is not in SAFE_IDLE, or if the spread between the fastest
+ * and slowest axis is so large that the DIR windows of the slow axis would
+ * not fit in half a ring (roughly 100:1 at the default ring).
  */
+bool stepgen_configure_axis_rates(const uint32_t max_rate_hz[MOTION_AXIS_COUNT]);
+
+/** Same maximum for all five axes. Kept for the pre-ADR-018 callers. */
 bool stepgen_configure_max_rate(uint32_t max_step_rate_hz);
 
-/** Maximum per-axis STEP rate the engine is currently configured for. */
+/** The derived timing of one axis (ADR-018). False for a bad axis. */
+bool stepgen_get_axis_timing(uint32_t axis, stepgen_axis_timing_t *out);
+
+/** Configured maximum STEP rate of one axis, 0 for a bad axis. */
+uint32_t stepgen_axis_max_rate_hz(uint32_t axis);
+
+/** Rate of the FASTEST axis (= tick / 2), the ceiling a rate is clamped to. */
 uint32_t stepgen_max_rate_hz(void);
 
 /** SAFE_IDLE -> READY: energise the drives. */
 bool stepgen_enable_drives(void);
+
+/** READY -> SAFE_IDLE: de-energise the drives so the engine can be
+ *  reconfigured. Refused while the timebase runs. */
+bool stepgen_disable_drives(void);
 
 /** READY -> RUNNING: start the timebase. */
 bool stepgen_start(void);
@@ -59,6 +84,26 @@ void stepgen_emergency_stop(void);
  */
 bool stepgen_clear_fault(void);
 
+/**
+ * Physical E-STOP release interlock.
+ *
+ * The engine owns the STEP/DIR pins, not the input pins, so it cannot see
+ * PE2. ADR-010 nonetheless requires that EMERGENCY_STOP only ever clear
+ * once the physical input has actually been released, so the safety
+ * subsystem (M3) hands the engine that question as a predicate and
+ * safety_input_init() registers it. Returning false blocks the clear.
+ *
+ * With no gate registered there is no physical interlock and a clear
+ * succeeds on the state machine alone - which is the host test suite's
+ * configuration, and is why the on-target self-test HV-40 checks that a
+ * gate really is registered on a real board.
+ */
+typedef bool (*stepgen_estop_gate_t)(void);
+void stepgen_set_estop_gate(stepgen_estop_gate_t gate);
+
+/** True if an E-STOP gate is registered. Used by the on-target self-test. */
+bool stepgen_has_estop_gate(void);
+
 /** Explicit E-STOP reset. Only legal once the physical input has released. */
 bool stepgen_clear_emergency_stop(void);
 
@@ -71,7 +116,8 @@ uint32_t stepgen_queue_free(void);
 void stepgen_get_status(stepgen_status_t *out);
 uint32_t stepgen_tick_hz(void);
 
-/** Convert a step rate in Hz to the Q32 increment. Saturates at 2 MHz. */
+/** Convert a step rate in Hz to the Q32 increment. Saturates at the
+ *  configured maximum step rate (stepgen_max_rate_hz()). */
 motion_rate_q32_t stepgen_rate_from_hz(double hz);
 
 /** Ring-boundary worker. Invoked by the port's DMA HT/TC interrupt. */

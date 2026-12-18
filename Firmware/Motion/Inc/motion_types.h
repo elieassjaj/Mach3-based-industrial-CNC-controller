@@ -18,7 +18,8 @@
  *
  *      step_rate_hz = |rate_q32| * STEPGEN_TICK_HZ / 2^32
  *
- * Clamped to 2^31 = STEPGEN_TICK_HZ / 2 = 2 MHz. That clamp is what
+ * Clamped to 2^31 = STEPGEN_TICK_HZ / 2 = the configured maximum step rate
+ * (1 MHz at the 2 MHz tick of ADR-017). That clamp is what
  * guarantees no two consecutive ticks can both carry a STEP edge, hence a
  * one-tick pulse with at least a one-tick gap. Sign selects direction.
  */

@@ -15,7 +15,7 @@
 #include "cnc_motion_config.h"
 
 #ifndef SIM_TRACE_CAP
-#define SIM_TRACE_CAP (1u << 22)      /* 4 Mi ticks = 1.048 s @ 4 MHz */
+#define SIM_TRACE_CAP (1u << 22)      /* 4 Mi ticks = 2.097 s @ 2 MHz */
 #endif
 
 typedef struct {

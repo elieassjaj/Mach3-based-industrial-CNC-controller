@@ -11,7 +11,7 @@
  *
  * HOW TO APPLY
  * ------------
- * The generated STM32F407VGTX_FLASH.ld declares SRAM1+SRAM2 as one
+ * The generated STM32F407VETX_FLASH.ld declares SRAM1+SRAM2 as one
  * contiguous 128 K RAM region, so it cannot express the split. Replace
  * that region with the two below:
  *
@@ -19,7 +19,7 @@
  *     CCMRAM (xrw) : ORIGIN = 0x10000000, LENGTH = 64K
  *     RAM    (xrw) : ORIGIN = 0x20000000, LENGTH = 112K   -- SRAM1
  *     SRAM2  (xrw) : ORIGIN = 0x2001C000, LENGTH = 16K    -- SRAM2
- *     FLASH  (rx)  : ORIGIN = 0x08000000, LENGTH = 1024K
+ *     FLASH  (rx)  : ORIGIN = 0x08000000, LENGTH = 512K
  *   }
  *
  * then insert the section below AFTER .bss and BEFORE ._user_heap_stack.

@@ -1,6 +1,6 @@
 /**
  * @file    stepgen_hw_map.h
- * @brief   STM32F407VGT6 peripheral allocation for the STEP/DIR generator.
+ * @brief   STM32F407VET6 peripheral allocation for the STEP/DIR generator.
  *
  * ====================== DEVIATION FROM ADR-004/ADR-005 ===================
  * The frozen ADRs route TIM2_UP -> DMA1_Stream1 -> GPIOA->BSRR, and the
@@ -23,7 +23,7 @@
  *
  * This file therefore uses TIM8 + DMA2_Stream1 (Channel 7 = TIM8_UP,
  * RM0090 Table 44, verified). Everything else from the frozen ADRs is
- * kept: the 4 MHz tick, the single GPIOA port (ADR-005), CPU-timed DIR
+ * kept: the tick rule (tick = 2 x ceiling), the single GPIOA port (ADR-005), CPU-timed DIR
  * (ADR-006), direct mode, and the NVIC priority ordering (ADR-004).
  *
  * This is recorded as ADR-012 and needs an owner decision plus an .ioc
@@ -38,9 +38,10 @@
 
 /* ------------------------------------------------------------- timer --- */
 /* TIM8: APB2, 168 MHz timer clock (RCC.APB2TimFreq_Value in the .ioc),
- * PSC = 0, ARR = 41 -> exactly 4.000 MHz. TIM1 is left free; TIM3 is the
- * 10 kHz spindle PWM on PB4. TIM8's own interrupt must stay disabled - at
- * the 4 MHz tick it would fire 4,000,000 times a second (ADR-004).        */
+ * PSC = 0, ARR = 83 -> exactly 2.000 MHz (ADR-017; ARR = 41 -> 4 MHz at the
+ * original 2 MHz ceiling). TIM1 is left free; TIM3 is the 10 kHz spindle
+ * PWM on PB4. TIM8's own interrupt must stay disabled - at the 2 MHz tick
+ * it would fire 2,000,000 times a second (ADR-004).                       */
 #define STEPGEN_TIM                 TIM8
 #define STEPGEN_TIM_RCC_APB2ENR_BIT RCC_APB2ENR_TIM8EN
 #define STEPGEN_TIM_CLK_HZ          STEPGEN_TIMER_CLK_HZ

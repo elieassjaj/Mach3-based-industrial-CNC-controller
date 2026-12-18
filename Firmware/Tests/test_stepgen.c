@@ -8,6 +8,7 @@
  */
 #include "stepgen.h"
 #include "stepgen_core.h"
+#include "stepgen_port.h"
 #include "sim_trace.h"
 #include "test_util.h"
 
@@ -17,6 +18,14 @@ int g_fail = 0, g_checks = 0, g_case_failed = 0;
 const char *g_case = "";
 
 #define TICK_NS   (1000000000.0 / (double)STEPGEN_TICK_HZ)
+
+/* Every rate and duration below is expressed relative to the configured
+ * ceiling / tick (cnc_motion_config.h) so the suite is meaningful for any
+ * ceiling, not just the one it was first written against. CEIL is the
+ * per-axis STEP ceiling in Hz; TICKS_PER_MS converts wall time to ticks.
+ * `make test-2mhz` rebuilds the whole suite at the original 2 MHz ceiling. */
+#define CEIL            ((double)MOTION_STEP_RATE_MAX_HZ)
+#define TICKS_PER_MS    ((uint32_t)(STEPGEN_TICK_HZ / 1000u))
 
 /* ------------------------------------------------------------------ */
 /* Trace helpers                                                       */
@@ -61,16 +70,6 @@ static uint32_t min_low_run_between_pulses(const sim_trace_t *t, uint32_t axis)
         }
     }
     return best;
-}
-
-static int find_dir_change(const sim_trace_t *t, uint32_t axis, uint32_t from,
-                           uint32_t *at)
-{
-    const uint8_t m = (uint8_t)(1u << axis);
-    for (uint32_t i = (from < 1u) ? 1u : from; i < t->n; i++) {
-        if ((t->dir[i] & m) != (t->dir[i - 1] & m)) { *at = i; return 1; }
-    }
-    return 0;
 }
 
 static int last_step_before(const sim_trace_t *t, uint32_t axis, uint32_t idx,
@@ -130,26 +129,50 @@ static void begin(void)
 
 /* The first commanded move always arms a DIR write for logical half 0 and
  * reserves its leading guard ticks (ADR-006), so the first guard ticks of
- * any run carry no steps. */
-#define GUARD STEPGEN_DIR_GUARD_TICKS
+ * any run carry no steps. The guard is per axis (ADR-018). */
+static uint32_t guard_of(uint32_t axis)
+{
+    stepgen_axis_timing_t t;
+    CHECK(stepgen_get_axis_timing(axis, &t));
+    return t.guard_ticks;
+}
+
+/* Re-initialise with a per-axis maximum rate profile (ADR-018), enable the
+ * drives and clear the trace. */
+static void begin_profile(const uint32_t hz[MOTION_AXIS_COUNT])
+{
+    CHECK(stepgen_init());
+    CHECK(stepgen_configure_axis_rates(hz));
+    CHECK(stepgen_enable_drives());
+    sim_trace_reset(&g_sim_trace);
+}
+
+/* Every axis at its own configured maximum. */
+static void axis_max_hz(double out[MOTION_AXIS_COUNT])
+{
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        out[a] = (double)stepgen_axis_max_rate_hz(a);
+    }
+}
 
 /* ------------------------------------------------------------------ */
-/* 1. Waveform shape at the 2 MHz maximum                              */
+/* 1. Waveform shape at the configured maximum rate                   */
 /* ------------------------------------------------------------------ */
 static void test_max_rate_waveform(void)
 {
-    TCASE("2 MHz on X: one-tick pulse, one-tick gap, exact count");
+    TCASE("ceiling rate on X: one-tick pulse, one-tick gap, exact count");
     begin();
 
-    const uint32_t D = 200000u;              /* 50 ms @ 4 MHz */
+    const uint32_t D = 50u * TICKS_PER_MS;    /* 50 ms */
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_X] = 2000000.0;
+    hz[MOTION_AXIS_X] = CEIL;
     submit(D, hz, 1);
     CHECK(stepgen_start());
     sim_port_run_ticks(D);
 
     /* rate == tick/2 exactly => inc == 2^31 => a carry every second tick */
-    CHECK_EQI(count_rising(&g_sim_trace, MOTION_AXIS_X), (D - GUARD) / 2u);
+    CHECK_EQI(count_rising(&g_sim_trace, MOTION_AXIS_X),
+              (D - guard_of(MOTION_AXIS_X)) / 2u);
     CHECK_EQI(max_high_run(&g_sim_trace, MOTION_AXIS_X), 1u);
     CHECK_EQI(min_low_run_between_pulses(&g_sim_trace, MOTION_AXIS_X), 1u);
     CHECK_GE((long long)(1.0 * TICK_NS), (long long)MOTION_STEP_WIDTH_MIN_NS);
@@ -157,22 +180,22 @@ static void test_max_rate_waveform(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 2. Five axes simultaneously at 2 MHz, zero cross-axis skew          */
+/* 2. Five axes simultaneously at the ceiling, zero cross-axis skew   */
 /* ------------------------------------------------------------------ */
 static void test_five_axes_max_rate(void)
 {
-    TCASE("5 axes @ 2 MHz, single GPIOA word, zero skew");
+    TCASE("5 axes @ ceiling, single GPIOA word, zero skew");
     begin();
 
-    const uint32_t D = 400000u;              /* 100 ms @ 4 MHz */
+    const uint32_t D = 100u * TICKS_PER_MS;   /* 100 ms */
     double hz[MOTION_AXIS_COUNT];
-    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { hz[a] = 2000000.0; }
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { hz[a] = CEIL; }
     submit(D, hz, 7);
     CHECK(stepgen_start());
     sim_port_run_ticks(D);
 
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
-        CHECK_EQI(count_rising(&g_sim_trace, a), (D - GUARD) / 2u);
+        CHECK_EQI(count_rising(&g_sim_trace, a), (D - guard_of(a)) / 2u);
         CHECK_EQI(max_high_run(&g_sim_trace, a), 1u);
     }
     /* ADR-005: all five pins share one BSRR word, so every tick is either
@@ -194,15 +217,15 @@ static void test_rate_accuracy(void)
     TCASE("DDA long-run accuracy across mixed axis rates");
     begin();
 
-    const uint32_t D = 4000000u;             /* 1 s @ 4 MHz */
-    double hz[MOTION_AXIS_COUNT] = { 1000.0, 123456.0, 999999.0, 2000000.0, 17.0 };
+    const uint32_t D = 1000u * TICKS_PER_MS;  /* 1 s */
+    double hz[MOTION_AXIS_COUNT] = { 1000.0, 123456.0, CEIL - 1.0, CEIL, 17.0 };
     submit(D, hz, 11);
     CHECK(stepgen_start());
     sim_port_run_ticks(D);
 
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         const int64_t inc   = stepgen_rate_from_hz(hz[a]);
-        const int64_t ticks = (int64_t)D - (int64_t)GUARD;
+        const int64_t ticks = (int64_t)D - (int64_t)guard_of(a);
         const int64_t exact = (inc * ticks) >> 32;      /* floor, phase0 == 0 */
         CHECK_EQI(count_rising(&g_sim_trace, a), exact);
     }
@@ -219,16 +242,97 @@ static void test_rate_accuracy(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 4. DIR setup / hold around a reversal (ADR-006)                     */
+/* DIR margins on the HARDWARE timeline (ADR-018)                       */
+/* ------------------------------------------------------------------ */
+
+/* The simulation stamps a DIR write at trace index i, the first tick of the
+ * new half: as if the interrupt took exactly one tick. On the hardware the
+ * write lands at (i - 1) ticks + L, with 0 <= L <= STEPGEN_DIR_LATENCY_NS
+ * (the interrupt is asserted one tick before the half starts, ADR-006).
+ * The worst case for each margin is therefore
+ *
+ *   setup  (L = budget) = (first STEP rise - (i - 1)) * T - budget
+ *   hold   (L = 0)      = ((i - 1) - FALLING edge of the last pulse) * T
+ *
+ * Hold is measured from the falling edge, the strictest reading. These are
+ * the numbers the on-target HV-14 measures, so the host run and the bench
+ * agree on what is being checked. */
+typedef struct {
+    bool   have_hold, have_setup;
+    double hold_ns, setup_ns;
+} dir_margin_t;
+
+static dir_margin_t dir_margins(const sim_trace_t *t, uint32_t axis, uint32_t i)
+{
+    const double T = 1.0e9 / (double)stepgen_tick_hz();
+    const uint8_t m = (uint8_t)(1u << axis);
+    dir_margin_t r = { false, false, 0.0, 0.0 };
+
+    uint32_t e;
+    if (last_step_before(t, axis, i, &e)) {
+        while (e + 1u < t->n && (t->step[e + 1u] & m)) { e++; }  /* straddles i */
+        r.hold_ns   = ((double)(i - 1u) - (double)(e + 1u)) * T;
+        r.have_hold = true;
+    }
+    uint32_t fa;
+    if (first_step_after(t, axis, i, &fa)) {
+        r.setup_ns   = ((double)fa - (double)(i - 1u)) * T
+                     - (double)STEPGEN_DIR_LATENCY_NS;
+        r.have_setup = true;
+    }
+    return r;
+}
+
+typedef struct {
+    uint32_t reversals;
+    uint32_t violations;
+    double   min_setup_ns, min_hold_ns;
+} margin_report_t;
+
+/* Check every DIR change of @p axis in the current trace against the
+ * requested times of that axis AND the FIXED minimums. */
+static margin_report_t check_reversals(uint32_t axis)
+{
+    margin_report_t rep = { 0, 0, 1.0e18, 1.0e18 };
+    stepgen_axis_timing_t tm;
+    CHECK(stepgen_get_axis_timing(axis, &tm));
+    const uint8_t m = (uint8_t)(1u << axis);
+
+    for (uint32_t i = 1; i < g_sim_trace.n; i++) {
+        if ((g_sim_trace.dir[i] & m) == (g_sim_trace.dir[i - 1] & m)) { continue; }
+        rep.reversals++;
+        const dir_margin_t r = dir_margins(&g_sim_trace, axis, i);
+        if (r.have_hold) {
+            if (r.hold_ns < rep.min_hold_ns) { rep.min_hold_ns = r.hold_ns; }
+            if (r.hold_ns + 0.5 < (double)tm.hold_req_ns ||
+                r.hold_ns + 0.5 < (double)MOTION_DIR_HOLD_MIN_NS) {
+                rep.violations++;
+            }
+        }
+        if (r.have_setup) {
+            if (r.setup_ns < rep.min_setup_ns) { rep.min_setup_ns = r.setup_ns; }
+            if (r.setup_ns + 0.5 < (double)tm.setup_req_ns ||
+                r.setup_ns + 0.5 < (double)MOTION_DIR_SETUP_MIN_NS) {
+                rep.violations++;
+            }
+        }
+        /* No STEP may be high on the tick the DIR line changes. */
+        if (g_sim_trace.step[i] & m) { rep.violations++; }
+    }
+    return rep;
+}
+
+/* ------------------------------------------------------------------ */
+/* 4. DIR setup / hold around a reversal (ADR-006, ADR-018)            */
 /* ------------------------------------------------------------------ */
 static void test_dir_setup_hold(void)
 {
-    TCASE("DIR setup/hold >= 200 ns around a 2 MHz reversal");
+    TCASE("DIR setup/hold met around a ceiling-rate reversal");
     begin();
 
     double fwd[MOTION_AXIS_COUNT] = {0}, rev[MOTION_AXIS_COUNT] = {0};
-    fwd[MOTION_AXIS_Y] =  2000000.0;
-    rev[MOTION_AXIS_Y] = -2000000.0;
+    fwd[MOTION_AXIS_Y] =  CEIL;
+    rev[MOTION_AXIS_Y] = -CEIL;
     submit(2000u, fwd, 1);
     submit(2000u, rev, 2);
     CHECK(stepgen_start());
@@ -236,18 +340,11 @@ static void test_dir_setup_hold(void)
 
     /* The initial DIR assertion happens before the first tick is played,
      * so the only change inside the trace is the reversal itself. */
-    uint32_t dch = 0, lastb = 0, firsta = 0;
-    CHECK(find_dir_change(&g_sim_trace, MOTION_AXIS_Y, 1u, &dch));
-    CHECK(last_step_before(&g_sim_trace, MOTION_AXIS_Y, dch, &lastb));
-    CHECK(first_step_after(&g_sim_trace, MOTION_AXIS_Y, dch, &firsta));
-
-    const double hold_ns  = (double)(dch    - lastb) * TICK_NS;
-    const double setup_ns = (double)(firsta - dch  ) * TICK_NS;
-    printf("\n      hold=%.0f ns setup=%.0f ns%*s", hold_ns, setup_ns, 26, "");
-
-    CHECK_GE((long long)hold_ns,  (long long)MOTION_DIR_HOLD_MIN_NS);
-    CHECK_GE((long long)setup_ns, (long long)MOTION_DIR_SETUP_MIN_NS);
-    CHECK_EQI(g_sim_trace.step[dch] & (1u << MOTION_AXIS_Y), 0u);
+    const margin_report_t r = check_reversals(MOTION_AXIS_Y);
+    CHECK_EQI(r.reversals, 1u);
+    CHECK_EQI(r.violations, 0u);
+    printf("\n      worst-case setup=%.0f ns hold=%.0f ns%*s",
+           r.min_setup_ns, r.min_hold_ns, 18, "");
     TDONE();
 }
 
@@ -260,8 +357,8 @@ static void test_dir_guard_exhaustive(void)
     begin();
 
     double fwd[MOTION_AXIS_COUNT] = {0}, rev[MOTION_AXIS_COUNT] = {0};
-    fwd[MOTION_AXIS_Z] =  1500000.0;
-    rev[MOTION_AXIS_Z] = -1700000.0;
+    fwd[MOTION_AXIS_Z] =  0.75 * CEIL;
+    rev[MOTION_AXIS_Z] = -0.85 * CEIL;
     CHECK(stepgen_start());
 
     for (uint32_t k = 0; k < 200u; k++) {
@@ -272,25 +369,11 @@ static void test_dir_guard_exhaustive(void)
         sim_port_run_ticks(2048u);
     }
 
-    const uint8_t m = (uint8_t)(1u << MOTION_AXIS_Z);
-    uint32_t reversals = 0;
-    for (uint32_t i = 1; i < g_sim_trace.n; i++) {
-        if ((g_sim_trace.dir[i] & m) == (g_sim_trace.dir[i - 1] & m)) { continue; }
-        reversals++;
-        uint32_t lb = 0, fa = 0;
-        if (last_step_before(&g_sim_trace, MOTION_AXIS_Z, i, &lb)) {
-            CHECK_GE((long long)((double)(i - lb) * TICK_NS),
-                     (long long)MOTION_DIR_HOLD_MIN_NS);
-        }
-        if (first_step_after(&g_sim_trace, MOTION_AXIS_Z, i, &fa)) {
-            CHECK_GE((long long)((double)(fa - i) * TICK_NS),
-                     (long long)MOTION_DIR_SETUP_MIN_NS);
-        }
-        /* No STEP may land on the tick the DIR line changes. */
-        CHECK_EQI(g_sim_trace.step[i] & m, 0u);
-    }
-    CHECK_GE(reversals, 190);
-    printf("\n      %u reversals checked%*s", reversals, 32, "");
+    const margin_report_t r = check_reversals(MOTION_AXIS_Z);
+    CHECK_EQI(r.violations, 0u);
+    CHECK_GE(r.reversals, 190);
+    printf("\n      %u reversals checked, worst setup %.0f ns, hold %.0f ns%*s",
+           r.reversals, r.min_setup_ns, r.min_hold_ns, 4, "");
     TDONE();
 }
 
@@ -307,11 +390,11 @@ static void test_fast_reversal_stall(void)
      * segment wait, not overwrite the pending change - overwriting would
      * silently run the axis the wrong way. */
     double fwd[MOTION_AXIS_COUNT] = {0}, rev[MOTION_AXIS_COUNT] = {0};
-    fwd[MOTION_AXIS_X] =  1000000.0;
-    rev[MOTION_AXIS_X] = -1000000.0;
+    fwd[MOTION_AXIS_X] =  0.5 * CEIL;
+    rev[MOTION_AXIS_X] = -0.5 * CEIL;
     CHECK(stepgen_start());
 
-    const uint32_t SEG = 64u;           /* 16 us, far below the 256 us ring */
+    const uint32_t SEG = 64u;           /* far below one ring period */
     uint32_t rejected = 0;
     for (uint32_t k = 0; k < 400u; k++) {
         /* The queue is expected to back up: stalling for a pending
@@ -325,25 +408,9 @@ static void test_fast_reversal_stall(void)
     /* Every STEP edge must occur while DIR holds the level that edge was
      * commanded with. The check that matters is not how many reversals
      * got through, but that no edge was ever emitted under a stale DIR. */
-    const uint8_t m = (uint8_t)(1u << MOTION_AXIS_X);
-    uint32_t edges = 0, violations = 0;
-    for (uint32_t i = 1; i < g_sim_trace.n; i++) {
-        if ((g_sim_trace.dir[i] & m) != (g_sim_trace.dir[i - 1] & m)) {
-            /* guard must hold around every realized change */
-            uint32_t lb = 0, fa = 0;
-            if (last_step_before(&g_sim_trace, MOTION_AXIS_X, i, &lb) &&
-                (double)(i - lb) * TICK_NS < (double)MOTION_DIR_HOLD_MIN_NS) {
-                violations++;
-            }
-            if (first_step_after(&g_sim_trace, MOTION_AXIS_X, i, &fa) &&
-                (double)(fa - i) * TICK_NS < (double)MOTION_DIR_SETUP_MIN_NS) {
-                violations++;
-            }
-            if (g_sim_trace.step[i] & m) { violations++; }
-        }
-        if (g_sim_trace.step[i] & m) { edges++; }
-    }
-    CHECK_EQI(violations, 0u);
+    const margin_report_t r = check_reversals(MOTION_AXIS_X);
+    uint32_t edges = count_rising(&g_sim_trace, MOTION_AXIS_X);
+    CHECK_EQI(r.violations, 0u);
     CHECK_GE(edges, 1);
 
     /* The engine must still be running normally: stalling is flow control,
@@ -353,7 +420,7 @@ static void test_fast_reversal_stall(void)
     CHECK_EQI(st.state, STEPGEN_STATE_RUNNING);
     CHECK_EQI(st.faults & STEPGEN_FAULTS_INTEGRITY, 0u);
     printf("\n      %u edges, %u guard violations, %u back-pressured%*s",
-           edges, violations, rejected, 6, "");
+           edges, r.violations, rejected, 6, "");
     TDONE();
 }
 
@@ -366,7 +433,7 @@ static void test_starvation(void)
     begin();
 
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_A] = 500000.0;
+    hz[MOTION_AXIS_A] = 0.25 * CEIL;
     submit(1000u, hz, 1);
     CHECK(stepgen_start());
     sim_port_run_ticks(STEPGEN_RING_TICKS * 4u);
@@ -378,7 +445,7 @@ static void test_starvation(void)
 
     const uint32_t n   = count_rising(&g_sim_trace, MOTION_AXIS_A);
     const int64_t  inc = stepgen_rate_from_hz(hz[MOTION_AXIS_A]);
-    CHECK_EQI(n, (inc * (1000 - GUARD)) >> 32);
+    CHECK_EQI(n, (inc * (1000 - guard_of(MOTION_AXIS_A))) >> 32);
 
     /* ADR-010, owner-confirmed: a paused command stream must NOT
      * de-energise the drives, or an axis can drift or drop under load. */
@@ -395,7 +462,7 @@ static void test_underrun_is_fatal(void)
     begin();
 
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_B] = 2000000.0;
+    hz[MOTION_AXIS_B] = CEIL;
     for (uint32_t k = 0; k < 8u; k++) { submit(STEPGEN_RING_TICKS, hz, k); }
     CHECK(stepgen_start());
 
@@ -424,7 +491,7 @@ static void test_estop_and_recovery(void)
     begin();
 
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_X] = 2000000.0;
+    hz[MOTION_AXIS_X] = CEIL;
     for (uint32_t k = 0; k < 8u; k++) { submit(STEPGEN_RING_TICKS, hz, k); }
     CHECK(stepgen_start());
     sim_port_run_ticks(1000u);
@@ -498,36 +565,39 @@ static void test_configurable_tick(void)
     CHECK_EQI(stepgen_tick_hz(), STEPGEN_TICK_HZ);
     CHECK_EQI(stepgen_max_rate_hz(), MOTION_STEP_RATE_MAX_HZ);
 
-    /* A machine that never needs 2 MHz gets the CPU back: the refill cost
-     * follows the tick, not the commanded speed. */
-    CHECK(stepgen_configure_max_rate(1000000u));
-    CHECK_EQI(stepgen_tick_hz(), 2000000u);
-    CHECK_EQI(stepgen_max_rate_hz(), 1000000u);
+    /* A machine that never needs the full ceiling gets the CPU back: the
+     * refill cost follows the tick, not the commanded speed. Halving the
+     * ceiling halves the tick. */
+    const uint32_t HALF = MOTION_STEP_RATE_MAX_HZ / 2u;
+    CHECK(stepgen_configure_max_rate(HALF));
+    CHECK_EQI(stepgen_tick_hz(), 2u * HALF);
+    CHECK_EQI(stepgen_max_rate_hz(), HALF);
 
-    /* The rate clamp is tick-relative, so 2^31 now means 1 MHz, and a
+    /* The rate clamp is tick-relative, so 2^31 now means HALF Hz, and a
      * request above the configured maximum saturates rather than wrapping. */
-    CHECK_EQI(stepgen_rate_from_hz(1000000.0), STEPGEN_RATE_MAX_Q32);
-    CHECK_EQI(stepgen_rate_from_hz(2000000.0), STEPGEN_RATE_MAX_Q32);
-    CHECK_EQI(stepgen_rate_from_hz(500000.0),  STEPGEN_RATE_MAX_Q32 / 2);
+    CHECK_EQI(stepgen_rate_from_hz((double)HALF), STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz(CEIL),         STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz((double)HALF / 2.0), STEPGEN_RATE_MAX_Q32 / 2);
 
     /* Above the project ceiling is refused. */
     CHECK(!stepgen_configure_max_rate(MOTION_STEP_RATE_MAX_HZ + 1u));
     CHECK(!stepgen_configure_max_rate(0u));
-    CHECK_EQI(stepgen_max_rate_hz(), 1000000u);   /* unchanged by a refusal */
+    CHECK_EQI(stepgen_max_rate_hz(), HALF);       /* unchanged by a refusal */
 
     /* Not legal once the drives are live. */
     CHECK(stepgen_enable_drives());
-    CHECK(!stepgen_configure_max_rate(500000u));
-    CHECK_EQI(stepgen_max_rate_hz(), 1000000u);
+    CHECK(!stepgen_configure_max_rate(HALF / 2u));
+    CHECK_EQI(stepgen_max_rate_hz(), HALF);
 
     /* The waveform at the reduced ceiling is still one tick high, one low. */
     sim_trace_reset(&g_sim_trace);
     double hz[MOTION_AXIS_COUNT] = {0};
-    hz[MOTION_AXIS_Z] = 1000000.0;
+    hz[MOTION_AXIS_Z] = (double)HALF;
     submit(20000u, hz, 1);
     CHECK(stepgen_start());
     sim_port_run_ticks(20000u);
-    CHECK_EQI(count_rising(&g_sim_trace, MOTION_AXIS_Z), (20000u - GUARD) / 2u);
+    CHECK_EQI(count_rising(&g_sim_trace, MOTION_AXIS_Z),
+              (20000u - guard_of(MOTION_AXIS_Z)) / 2u);
     CHECK_EQI(max_high_run(&g_sim_trace, MOTION_AXIS_Z), 1u);
     TDONE();
 }
@@ -537,7 +607,7 @@ static void test_configurable_tick(void)
 /* ------------------------------------------------------------------ */
 static void test_validation(void)
 {
-    TCASE("segments above 2 MHz or of zero length are rejected");
+    TCASE("segments above the ceiling or of zero length are rejected");
     begin();
 
     motion_segment_t s;
@@ -556,7 +626,8 @@ static void test_validation(void)
     CHECK(stepgen_submit_segment(&s));
 
     CHECK_EQI(stepgen_rate_from_hz(1.0e9), STEPGEN_RATE_MAX_Q32);
-    CHECK_EQI(stepgen_rate_from_hz(2000000.0), STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz(CEIL), STEPGEN_RATE_MAX_Q32);
+    CHECK_EQI(stepgen_rate_from_hz(2.0 * CEIL), STEPGEN_RATE_MAX_Q32);
     TDONE();
 }
 
@@ -593,15 +664,368 @@ static void test_queue(void)
 
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* ADR-018: derived STEP/DIR timing                                     */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    uint32_t f, tick, w, g, q, width_ns, setup_req_ns;
+} rule_row_t;
+
+static void test_timing_rule(void)
+{
+    TCASE("timing rule: width = P/2, setup = hold = P, within the bounds");
+
+    /* Hand-computed from the rule in cnc_motion_config.h with the 2 us
+     * latency budget; the same numbers are printed in ADR-018. */
+    static const rule_row_t rows[] = {
+        { 1000000u, 2000000u, 1u, 5u, 3u,   500u,   1000u },
+        {  250000u,  500000u, 1u, 2u, 3u,  2000u,   4000u },
+        {  200000u,  400000u, 1u, 2u, 3u,  2500u,   5000u },
+        {  100000u,  200000u, 1u, 2u, 3u,  5000u,  10000u },
+        {   10000u,   20000u, 1u, 2u, 3u, 50000u, 100000u },
+        {   50000u,  400000u, 4u, 8u, 12u, 10000u, 20000u },
+    };
+    for (uint32_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        stepgen_axis_timing_t t;
+        CHECK(stepgen_timing_compute(rows[i].f, rows[i].tick, STEPGEN_HALF_TICKS, &t));
+        CHECK_EQI(t.width_ticks,  rows[i].w);
+        CHECK_EQI(t.guard_ticks,  rows[i].g);
+        CHECK_EQI(t.trail_ticks,  rows[i].q);
+        CHECK_EQI(t.width_ns,     rows[i].width_ns);
+        CHECK_EQI(t.setup_req_ns, rows[i].setup_req_ns);
+        CHECK_EQI(t.hold_req_ns,  rows[i].setup_req_ns);
+        CHECK_EQI(t.max_inc, ((uint64_t)rows[i].f << 32) / rows[i].tick);
+    }
+
+    stepgen_axis_timing_t t;
+    CHECK(!stepgen_timing_compute(0u,       2000000u, STEPGEN_HALF_TICKS, &t));
+    CHECK(!stepgen_timing_compute(1000001u, 2000000u, STEPGEN_HALF_TICKS, &t));
+    CHECK(!stepgen_timing_compute(1000000u, 2000000u, STEPGEN_HALF_TICKS, NULL));
+    /* 5 kHz beside a 1 MHz axis: its 200 us setup and hold do not fit in
+     * half a ring at the 2 MHz tick, so it is refused rather than guessed. */
+    CHECK(!stepgen_timing_compute(5000u, 2000000u, STEPGEN_HALF_TICKS, &t));
+
+    /* Properties over a sweep of rates at several ticks. */
+    static const uint32_t ticks[] = { 2000000u, 1000000u, 400000u, 1680000u, 84000u };
+    for (uint32_t ti = 0; ti < sizeof(ticks) / sizeof(ticks[0]); ti++) {
+        const uint32_t tick = ticks[ti];
+        uint32_t prev_w = 0, prev_req = 0, prev_g = 0;
+        for (uint32_t f = tick / 2u; f >= 500u; f -= (f > 20000u ? f / 7u + 1u : 250u)) {
+            stepgen_axis_timing_t u;
+            if (!stepgen_timing_compute(f, tick, STEPGEN_HALF_TICKS, &u)) { continue; }
+            CHECK_GE(u.width_ticks, 1);
+            CHECK((uint64_t)u.width_ticks * 2u * f <= tick);   /* low >= high */
+            CHECK_GE((long long)u.width_ns + 1, (long long)MOTION_STEP_WIDTH_MIN_NS);
+            CHECK(u.width_ns <= MOTION_STEP_WIDTH_MAX_NS);
+            CHECK(u.setup_req_ns >= MOTION_DIR_SETUP_MIN_NS &&
+                  u.setup_req_ns <= MOTION_DIR_SETUP_MAX_NS);
+            CHECK(u.hold_req_ns  >= MOTION_DIR_HOLD_MIN_NS &&
+                  u.hold_req_ns  <= MOTION_DIR_HOLD_MAX_NS);
+            CHECK_GE((long long)u.setup_min_ns + 1, (long long)u.setup_req_ns);
+            CHECK_GE((long long)u.hold_min_ns  + 1, (long long)u.hold_req_ns);
+            CHECK(u.guard_ticks + u.trail_ticks < STEPGEN_HALF_TICKS);
+            CHECK(u.max_inc <= (uint32_t)STEPGEN_RATE_MAX_Q32);
+            CHECK(((uint64_t)u.max_inc * tick) >> 32 <= f);     /* never above f */
+            /* Slower axis (f falls through the sweep): never narrower, never
+             * shorter setup, never a smaller guard. */
+            if (prev_w != 0u) {
+                CHECK_GE(u.width_ticks, prev_w);
+                CHECK_GE(u.setup_req_ns, prev_req);
+                CHECK_GE(u.guard_ticks, prev_g);
+            }
+            prev_w = u.width_ticks; prev_req = u.setup_req_ns; prev_g = u.guard_ticks;
+        }
+    }
+    TDONE();
+}
+
+/* Shortest LOW run between two high runs of one axis. Unlike
+ * min_low_run_between_pulses() this treats a multi-tick pulse as one pulse. */
+static uint32_t min_gap_between_pulses(const sim_trace_t *t, uint32_t axis)
+{
+    const uint8_t m = (uint8_t)(1u << axis);
+    uint32_t best = 0xFFFFFFFFu, run = 0;
+    bool seen = false;
+    for (uint32_t i = 0; i < t->n; i++) {
+        if (t->step[i] & m) {
+            if (seen && run != 0u && run < best) { best = run; }
+            seen = true;
+            run = 0;
+        } else if (seen) {
+            run++;
+        }
+    }
+    return best;
+}
+
+/* Complete high runs of one axis (a run still open at the end of the trace
+ * is ignored). */
+static void pulse_widths(const sim_trace_t *t, uint32_t axis,
+                         uint32_t *minw, uint32_t *maxw, uint32_t *count)
+{
+    const uint8_t m = (uint8_t)(1u << axis);
+    uint32_t run = 0;
+    *minw = 0xFFFFFFFFu; *maxw = 0; *count = 0;
+    for (uint32_t i = 0; i < t->n; i++) {
+        if (t->step[i] & m) { run++; continue; }
+        if (run != 0u) {
+            if (run < *minw) { *minw = run; }
+            if (run > *maxw) { *maxw = run; }
+            (*count)++;
+            run = 0;
+        }
+    }
+}
+
+static const uint32_t PROFILE_ALL_CEIL[MOTION_AXIS_COUNT] = {
+    MOTION_STEP_RATE_MAX_HZ, MOTION_STEP_RATE_MAX_HZ, MOTION_STEP_RATE_MAX_HZ,
+    MOTION_STEP_RATE_MAX_HZ, MOTION_STEP_RATE_MAX_HZ
+};
+static const uint32_t PROFILE_200K[MOTION_AXIS_COUNT] = {
+    200000u, 200000u, 200000u, 200000u, 200000u
+};
+static const uint32_t PROFILE_MIXED[MOTION_AXIS_COUNT] = {
+    200000u, 200000u, 200000u, 50000u, 50000u
+};
+static const uint32_t PROFILE_WIDE_SPREAD[MOTION_AXIS_COUNT] = {
+    MOTION_STEP_RATE_MAX_HZ, MOTION_STEP_RATE_MAX_HZ, MOTION_STEP_RATE_MAX_HZ / 2u,
+    MOTION_STEP_RATE_MAX_HZ / 10u, MOTION_STEP_RATE_MAX_HZ / 25u
+};
+
+static void test_wide_pulses(void)
+{
+    TCASE("slow axes get wide pulses, fast axes stay one tick, counts exact");
+    begin_profile(PROFILE_MIXED);
+    CHECK_EQI(stepgen_tick_hz(), 400000u);
+
+    const uint32_t D = 100000u;                       /* 250 ms, ~195 halves */
+    double hz[MOTION_AXIS_COUNT];
+    axis_max_hz(hz);
+    submit(D, hz, 1);
+    CHECK(stepgen_start());
+    sim_port_run_ticks(D);
+
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        stepgen_axis_timing_t t;
+        CHECK(stepgen_get_axis_timing(a, &t));
+        uint32_t minw, maxw, n;
+        pulse_widths(&g_sim_trace, a, &minw, &maxw, &n);
+        CHECK_GE(n, 100);
+        CHECK_EQI(minw, t.width_ticks);                 /* every pulse the same */
+        CHECK_EQI(maxw, t.width_ticks);
+        CHECK_GE(min_gap_between_pulses(&g_sim_trace, a), t.width_ticks);
+        const int64_t inc = stepgen_rate_from_hz(hz[a]);
+        CHECK_EQI(count_rising(&g_sim_trace, a), (inc * ((int64_t)D - guard_of(a))) >> 32);
+    }
+    CHECK_EQI(MOTION_AXIS_X, 0u);
+    stepgen_axis_timing_t tx, ta;
+    CHECK(stepgen_get_axis_timing(MOTION_AXIS_X, &tx));
+    CHECK(stepgen_get_axis_timing(MOTION_AXIS_A, &ta));
+    CHECK_EQI(tx.width_ticks, 1u);
+    CHECK_EQI(ta.width_ticks, 4u);
+    CHECK_EQI(ta.width_ns, 10000u);
+    TDONE();
+
+    TCASE("a slow axis driven below its maximum keeps its wide pulse");
+    begin_profile(PROFILE_MIXED);
+    double slow[MOTION_AXIS_COUNT] = {0};
+    slow[MOTION_AXIS_A] = 0.37 * 50000.0;
+    slow[MOTION_AXIS_B] = 0.011 * 50000.0;           /* a few pulses only */
+    submit(D, slow, 1);
+    CHECK(stepgen_start());
+    sim_port_run_ticks(D);
+    for (uint32_t a = MOTION_AXIS_A; a <= MOTION_AXIS_B; a++) {
+        uint32_t minw, maxw, n;
+        pulse_widths(&g_sim_trace, a, &minw, &maxw, &n);
+        CHECK_GE(n, 1);
+        CHECK_EQI(minw, 4u);
+        CHECK_EQI(maxw, 4u);
+        const int64_t inc = stepgen_rate_from_hz(slow[a]);
+        CHECK_EQI(count_rising(&g_sim_trace, a), (inc * ((int64_t)D - guard_of(a))) >> 32);
+    }
+    TDONE();
+}
+
+static void test_axis_cap_and_config(void)
+{
+    TCASE("a segment above its axis' configured maximum is rejected");
+    begin_profile(PROFILE_MIXED);
+    motion_segment_t s;
+    memset(&s, 0, sizeof(s));
+    s.duration_ticks = 100;
+    stepgen_axis_timing_t ta;
+    CHECK(stepgen_get_axis_timing(MOTION_AXIS_A, &ta));
+    CHECK_EQI(ta.max_inc, 0x20000000u);               /* 50 kHz of a 400 kHz tick */
+
+    s.rate[MOTION_AXIS_A] = (motion_rate_q32_t)ta.max_inc;
+    CHECK(stepgen_submit_segment(&s));
+    s.rate[MOTION_AXIS_A] = (motion_rate_q32_t)ta.max_inc + 1;
+    CHECK(!stepgen_submit_segment(&s));
+    s.rate[MOTION_AXIS_A] = -((motion_rate_q32_t)ta.max_inc + 1);
+    CHECK(!stepgen_submit_segment(&s));
+    s.rate[MOTION_AXIS_A] = 0;
+    s.rate[MOTION_AXIS_X] = STEPGEN_RATE_MAX_Q32;     /* fast axis: 2^31 is fine */
+    CHECK(stepgen_submit_segment(&s));
+    TDONE();
+
+    TCASE("axis-rate configuration is atomic and legal only in SAFE_IDLE");
+    CHECK(stepgen_init());
+    const uint32_t tick0 = stepgen_tick_hz();
+
+    uint32_t bad[MOTION_AXIS_COUNT];
+    memcpy(bad, PROFILE_ALL_CEIL, sizeof(bad));
+    bad[MOTION_AXIS_B] = 0u;
+    CHECK(!stepgen_configure_axis_rates(bad));
+    memcpy(bad, PROFILE_ALL_CEIL, sizeof(bad));
+    bad[MOTION_AXIS_Y] = MOTION_STEP_RATE_MAX_HZ + 1u;
+    CHECK(!stepgen_configure_axis_rates(bad));
+    memcpy(bad, PROFILE_ALL_CEIL, sizeof(bad));
+    bad[MOTION_AXIS_B] = 5000u;                       /* windows do not fit */
+    CHECK(!stepgen_configure_axis_rates(bad));
+    CHECK_EQI(stepgen_tick_hz(), tick0);              /* nothing changed */
+    stepgen_axis_timing_t t0;
+    CHECK(stepgen_get_axis_timing(MOTION_AXIS_B, &t0));
+    CHECK_EQI(t0.max_rate_hz, MOTION_STEP_RATE_MAX_HZ);
+
+    CHECK(stepgen_configure_axis_rates(PROFILE_MIXED));
+    CHECK_EQI(stepgen_tick_hz(), 400000u);
+    CHECK_EQI(stepgen_max_rate_hz(), 200000u);
+    CHECK_EQI(stepgen_axis_max_rate_hz(MOTION_AXIS_B), 50000u);
+    CHECK_EQI(stepgen_axis_max_rate_hz(MOTION_AXIS_COUNT), 0u);
+    CHECK(!stepgen_get_axis_timing(MOTION_AXIS_COUNT, &t0));
+
+    CHECK(stepgen_enable_drives());
+    CHECK(!stepgen_configure_axis_rates(PROFILE_ALL_CEIL));   /* READY */
+    CHECK_EQI(stepgen_tick_hz(), 400000u);
+    CHECK(stepgen_disable_drives());                          /* READY -> SAFE_IDLE */
+    CHECK(stepgen_configure_axis_rates(PROFILE_ALL_CEIL));
+    CHECK_EQI(stepgen_tick_hz(), STEPGEN_TICK_HZ);
+
+    CHECK(stepgen_enable_drives());
+    CHECK(stepgen_start());
+    CHECK(!stepgen_disable_drives());                         /* RUNNING */
+    TDONE();
+}
+
+/* Reversal margins of every axis, for one profile, over a run of reversals
+ * at awkward cadences: segment lengths that are not multiples of the ring
+ * half, short ones, and one long one, with each axis reversing on its own
+ * pattern so reversals land at every phase of the half. */
+static void test_dir_margins_profile(const char *name, const uint32_t prof[MOTION_AXIS_COUNT])
+{
+    TCASE(name);
+    begin_profile(prof);
+    CHECK(stepgen_start());
+
+    static const uint32_t dur[] = { 2048u, 1024u, 700u, 513u, 301u, 4096u, 97u,
+                                    1500u, 2600u, 511u, 1u + STEPGEN_HALF_TICKS };
+    double mx[MOTION_AXIS_COUNT];
+    axis_max_hz(mx);
+
+    for (uint32_t k = 0; k < 400u; k++) {
+        double hz[MOTION_AXIS_COUNT];
+        for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+            const double frac = 0.30 + 0.07 * (double)((k + a) % 10u);
+            const bool   neg  = (((k >> (a % 3u)) & 1u) != 0u);
+            hz[a] = (neg ? -frac : frac) * mx[a];
+        }
+        const uint32_t d = dur[k % (sizeof(dur) / sizeof(dur[0]))];
+        (void)try_submit(d, hz, k);
+        sim_port_run_ticks(d);
+    }
+    sim_port_run_ticks(4u * STEPGEN_RING_TICKS);      /* flush what was queued */
+
+    uint32_t total = 0, viol = 0;
+    double min_setup = 1.0e18, min_hold = 1.0e18;
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        const margin_report_t r = check_reversals(a);
+        total += r.reversals;
+        viol  += r.violations;
+        if (r.min_setup_ns < min_setup) { min_setup = r.min_setup_ns; }
+        if (r.min_hold_ns  < min_hold)  { min_hold  = r.min_hold_ns;  }
+    }
+    stepgen_status_t st;
+    stepgen_get_status(&st);
+    CHECK_EQI(viol, 0u);
+    CHECK_GE(total, 200);
+    CHECK_EQI(st.faults & STEPGEN_FAULTS_INTEGRITY, 0u);
+    printf("\n      %u reversals, %u violations, worst setup %.0f ns, hold %.0f ns%*s",
+           total, viol, min_setup, min_hold, 2, "");
+    TDONE();
+}
+
+static void test_dir_margins_all_profiles(void)
+{
+    test_dir_margins_profile("DIR margins: all axes at the ceiling", PROFILE_ALL_CEIL);
+    test_dir_margins_profile("DIR margins: all axes at 200 kHz", PROFILE_200K);
+    test_dir_margins_profile("DIR margins: 200 kHz and 50 kHz axes together", PROFILE_MIXED);
+    test_dir_margins_profile("DIR margins: ceiling, ceiling, /2, /10, /25", PROFILE_WIDE_SPREAD);
+}
+
+/* ------------------------------------------------------------------ */
+/* EN polarity (CNC_EN_ACTIVE_HIGH)                                     */
+/* ------------------------------------------------------------------ */
+
+/* The rule every port uses for PD15, checked for BOTH polarities here, so
+ * flipping the macro on the bench cannot flip an edge case nobody tested.
+ * The STM32 port applies it through en_bsrr(); HV-06 checks the board. */
+static void test_en_polarity(void)
+{
+    TCASE("active high: enabled drives PD15 high, disabled drives it low");
+    CHECK(stepgen_en_pin_level(true,  true)  == true);
+    CHECK(stepgen_en_pin_level(false, true)  == false);
+    TDONE();
+
+    TCASE("active low: enabled drives PD15 low, disabled drives it high");
+    CHECK(stepgen_en_pin_level(true,  false) == false);
+    CHECK(stepgen_en_pin_level(false, false) == true);
+    TDONE();
+
+    TCASE("reading the pin back inverts the rule exactly, both polarities");
+    for (int ah = 0; ah <= 1; ah++) {
+        for (int en = 0; en <= 1; en++) {
+            const bool pin = stepgen_en_pin_level(en != 0, ah != 0);
+            CHECK(stepgen_en_enabled_from_pin(pin, ah != 0) == (en != 0));
+        }
+    }
+    TDONE();
+
+    TCASE("the disabled level is never the enabled level");
+    for (int ah = 0; ah <= 1; ah++) {
+        CHECK(stepgen_en_pin_level(false, ah != 0)
+              != stepgen_en_pin_level(true, ah != 0));
+    }
+    TDONE();
+
+    TCASE("the build's polarity is 0 or 1 and the engine starts disabled");
+    CHECK(CNC_EN_ACTIVE_HIGH == 0 || CNC_EN_ACTIVE_HIGH == 1);
+    CHECK(stepgen_init());
+    {
+        stepgen_status_t st;
+        stepgen_get_status(&st);
+        CHECK(!st.drives_enabled);
+    }
+    TDONE();
+}
+
 int main(void)
 {
     printf("CNC5AX-ETH stepgen host verification\n");
     printf("  tick = %u Hz (%.1f ns), ring = %u ticks (%.1f us), "
-           "half deadline = %.1f us, DIR guard = %u ticks\n\n",
-           STEPGEN_TICK_HZ, TICK_NS, STEPGEN_RING_TICKS,
-           STEPGEN_RING_TICKS * TICK_NS / 1000.0,
-           STEPGEN_HALF_TICKS * TICK_NS / 1000.0,
-           STEPGEN_DIR_GUARD_TICKS);
+           "half deadline = %.1f us\n", STEPGEN_TICK_HZ, TICK_NS,
+           STEPGEN_RING_TICKS, STEPGEN_RING_TICKS * TICK_NS / 1000.0,
+           STEPGEN_HALF_TICKS * TICK_NS / 1000.0);
+    {
+        /* Default profile: every axis at the variant ceiling (ADR-018). */
+        CHECK(stepgen_init());
+        stepgen_axis_timing_t t;
+        CHECK(stepgen_get_axis_timing(MOTION_AXIS_X, &t));
+        printf("  default axis timing: width %u ns, DIR guard %u ticks, "
+               "trailing window %u ticks, setup >= %u ns, hold >= %u ns\n\n",
+               t.width_ns, t.guard_ticks, t.trail_ticks, t.setup_min_ns,
+               t.hold_min_ns);
+    }
 
     test_max_rate_waveform();
     test_five_axes_max_rate();
@@ -609,6 +1033,10 @@ int main(void)
     test_dir_setup_hold();
     test_dir_guard_exhaustive();
     test_fast_reversal_stall();
+    test_timing_rule();
+    test_wide_pulses();
+    test_axis_cap_and_config();
+    test_dir_margins_all_profiles();
     test_starvation();
     test_underrun_is_fatal();
     test_estop_and_recovery();
@@ -616,6 +1044,7 @@ int main(void)
     test_configurable_tick();
     test_validation();
     test_queue();
+    test_en_polarity();
 
     printf("\n%d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
