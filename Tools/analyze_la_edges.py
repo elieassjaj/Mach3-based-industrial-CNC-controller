@@ -116,7 +116,7 @@ def ns(x):
 
 
 def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
-               duration=None, guard=3, min_width_ns=0.0):
+               duration=None, guard=5, min_width_ns=0.0):
     """Constant-memory analysis for captures too long to hold every edge in
     RAM (60 s at 1 MHz is ~360 M transitions). Same quantities as the normal
     mode, except: the "long period" test uses the nominal period (needs
@@ -299,10 +299,13 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
         if tick_hz and duration and rates[c]:
             q = rates[c] / tick_hz * 4294967296.0
             inc = int(q + 0.5)
-            exp_n = (inc * (int(tick_hz * duration) - guard)) >> 32
+            # ADR-018: the leading guard is per axis. A single --guard value
+            # applies to every channel, a comma list gives one per channel.
+            g_c = guard[c] if isinstance(guard, list) else guard
+            exp_n = (inc * (int(tick_hz * duration) - g_c)) >> 32
             ok = cnt[c] == exp_n
             print("  expected count      : %d  (inc %d, D %d ticks, guard %d)"
-                  % (exp_n, inc, int(tick_hz * duration), guard))
+                  % (exp_n, inc, int(tick_hz * duration), g_c))
             print("  count check         : %s (measured %d, difference %+d)"
                   % ("MATCH" if ok else "MISMATCH", cnt[c], cnt[c] - exp_n))
         print("  period min/mean/max : %s / %s / %s"
@@ -339,8 +342,11 @@ def main():
                     help="--stream only: drop any level shorter than this "
                          "(analyser glitch filter); real STEP pulses are "
                          "500 ns, so 200 separates them from spikes")
-    ap.add_argument("--guard", type=int, default=3,
-                    help="STEPGEN_DIR_GUARD_TICKS (default 3)")
+    ap.add_argument("--guard", default="5",
+                    help="leading DIR guard in ticks (ADR-018): the axis' "
+                         "guard_ticks from g_stepgen_stim_timing[]; one value "
+                         "for all channels or a comma list, one per channel. "
+                         "Default 5 = every axis at the 1 MHz ceiling")
     ap.add_argument("--bin", type=float, default=1.0,
                     help="bin width in seconds for the rising-edge histogram "
                          "(0 = off)")
@@ -351,6 +357,8 @@ def main():
     if a.expect_hz is not None:
         parts = [float(x) for x in a.expect_hz.split(",")]
         a.expect_hz = parts if len(parts) > 1 else parts[0]
+    gparts = [int(x) for x in str(a.guard).split(",")]
+    a.guard = gparts if len(gparts) > 1 else gparts[0]
 
     if a.stream:
         stream_vcd(a.csv, a.names, a.expect_hz, a.bin, a.tick_hz,
