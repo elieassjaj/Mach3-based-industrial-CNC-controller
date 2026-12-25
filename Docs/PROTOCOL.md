@@ -702,6 +702,7 @@ for behaviour nobody has implemented would be guessing.
 | Feed-rate override | Host-side: the plugin re-encodes the slices. No device opcode planned |
 | Position preset / `SETCOORDS` | Needs a decision on who owns machine coordinates. Real gap; add in v2 |
 | Spindle direction (M3/M4 in G-code, i.e. CW/CCW) | No pin is assigned to it. `Docs/PINOUT.md` has one relay, and nothing in this repository says it means direction rather than on/off. Needs a hardware decision first, not a wire-format one |
+| Per-axis driver timing configuration (max step rate, minimum STEP width, DIR setup/hold) | Direction fixed by ADR-019, message format not designed. The firmware API exists (`stepgen_configure_axis_rates`, rates only) |
 | Firmware update over UDP | Out of scope for this project |
 
 Jog and dwell are marked "no opcode needed" rather than "TBD": both fall

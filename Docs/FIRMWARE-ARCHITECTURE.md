@@ -2745,6 +2745,37 @@ checks) and `make test-2mhz` pass; `make test-arm` 0 mismatches (the emission
 loop is untouched); the new tests were mutation-checked (removing the trailing
 window or the widening makes them fail). **Hardware: TBD.**
 
+### ADR-019 — Driver profiles live in the plugin; the firmware takes numbers
+
+**Status:** direction chosen by the owner (2026-12-25). **Not implemented**:
+no protocol message, firmware code or plugin code exists for it yet.
+
+**Context:** users will fit different step/dir drivers. ADR-018 derives the
+STEP width and DIR setup/hold from each axis' maximum rate, but the protocol
+has no way to carry those rates (`INFO` reports only the fastest axis').
+
+**Decision:**
+- The driver list is data in the Mach3 plugin, not a table in the firmware.
+  A manual "custom driver" entry is always available.
+- The firmware stays driver-agnostic. Per axis it receives the maximum step
+  rate and the driver's minimum STEP width, DIR setup and DIR hold, applies
+  the ADR-018 rule, checks the result against those minima, rejects what it
+  cannot meet, and reports the derived timing back.
+- The firmware's own bounds (ADR-018) always apply, whatever the plugin sends.
+- The owner collects and supplies the driver values (minimum STEP width, DIR
+  setup, DIR hold). Each entry records its source and whether it has been
+  verified on real hardware.
+
+**Open (not decided):**
+- The message format, and the version/capability check in `HELLO`/`INFO`.
+- Refusing `ENABLE_DRIVES` until a configuration has been accepted.
+- Keeping the configuration in RAM only, re-sent by the plugin on each connect.
+- A derating factor below the driver's datasheet maximum rate (at exactly the
+  maximum, the STEP width has no margin over a driver that needs `P/2`).
+- Driver minimum STEP low time and maximum step rate are needed beside the
+  three values above.
+
+
 ---
 
 # 42. AI-Assisted Development Rules
