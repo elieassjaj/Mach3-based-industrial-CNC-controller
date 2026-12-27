@@ -2749,7 +2749,12 @@ argument.
    that reverses through zero speed loses a small fraction of a step per
    reversal; `STATUS.pos_output` reports what was really emitted.
 
-**Validation result:** Host: `make test` (all five suites, 6,394 motion
+*Correction (exact maximum).* `max_inc` is truncated while the host rounds to
+nearest, so commanding an axis at exactly its maximum was rejected whenever
+that maximum is not a whole fraction of the tick (100 kHz or 40 kHz beside
+1 MHz). One LSB above `max_inc` is now accepted and clamped to `max_inc`.
+
+**Validation result:** Host: `make test` (all five suites, 16,521 motion
 checks) and `make test-2mhz` pass; `make test-arm` 0 mismatches (the emission
 loop is untouched); the new tests were mutation-checked (removing the trailing
 window or the widening makes them fail). **Hardware: TBD.**

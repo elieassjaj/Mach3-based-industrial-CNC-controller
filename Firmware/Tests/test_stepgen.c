@@ -25,6 +25,7 @@ const char *g_case = "";
  * per-axis STEP ceiling in Hz; TICKS_PER_MS converts wall time to ticks.
  * `make test-2mhz` rebuilds the whole suite at the original 2 MHz ceiling. */
 #define CEIL            ((double)MOTION_STEP_RATE_MAX_HZ)
+#define CEIL_HZ         ((uint32_t)MOTION_STEP_RATE_MAX_HZ)
 #define TICKS_PER_MS    ((uint32_t)(STEPGEN_TICK_HZ / 1000u))
 
 /* ------------------------------------------------------------------ */
@@ -860,9 +861,11 @@ static void test_axis_cap_and_config(void)
 
     s.rate[MOTION_AXIS_A] = (motion_rate_q32_t)ta.max_inc;
     CHECK(stepgen_submit_segment(&s));
-    s.rate[MOTION_AXIS_A] = (motion_rate_q32_t)ta.max_inc + 1;
+    s.rate[MOTION_AXIS_A] = (motion_rate_q32_t)ta.max_inc + 1;  /* rounding */
+    CHECK(stepgen_submit_segment(&s));
+    s.rate[MOTION_AXIS_A] = (motion_rate_q32_t)ta.max_inc + 2;
     CHECK(!stepgen_submit_segment(&s));
-    s.rate[MOTION_AXIS_A] = -((motion_rate_q32_t)ta.max_inc + 1);
+    s.rate[MOTION_AXIS_A] = -((motion_rate_q32_t)ta.max_inc + 2);
     CHECK(!stepgen_submit_segment(&s));
     s.rate[MOTION_AXIS_A] = 0;
     s.rate[MOTION_AXIS_X] = STEPGEN_RATE_MAX_Q32;     /* fast axis: 2^31 is fine */
@@ -957,35 +960,77 @@ static void test_dir_margins_profile(const char *name, const uint32_t prof[MOTIO
 
 /* A reversal that lands on, or just before, a ring-half boundary must cost
  * only the quiet window plus the guard - not a whole half (HV-60a found 252
- * steps lost per reversal at the ceiling). */
+ * steps lost per reversal at the ceiling). Run for every axis of a profile,
+ * at that axis' own maximum, so wide-pulse profiles are covered too. */
+static void reversal_at_half_boundary(const uint32_t prof[MOTION_AXIS_COUNT])
+{
+    for (uint32_t axis = 0; axis < MOTION_AXIS_COUNT; axis++) {
+        stepgen_axis_timing_t tm;
+        begin_profile(prof);
+        CHECK(stepgen_get_axis_timing(axis, &tm));
+        const uint32_t q = tm.trail_ticks, g = tm.guard_ticks;
+        const double   f = (double)prof[axis];
+        const double per_tick = f / (double)stepgen_tick_hz();
+
+        for (uint32_t d = 0; d <= q + 1u; d++) {
+            begin_profile(prof);
+            const uint32_t D = 4u * STEPGEN_HALF_TICKS;
+            const uint32_t nseg = 12u;
+            for (uint32_t i = 0; i < nseg; i++) {
+                double hz[MOTION_AXIS_COUNT] = {0};
+                hz[axis] = (i & 1u) ? -f : f;
+                submit((i == 0u) ? D - d : D, hz, i + 1u); /* ends at k*D - d */
+            }
+            double zero[MOTION_AXIS_COUNT] = {0};
+            submit(4u * D, zero, nseg + 1u);
+            CHECK(stepgen_start());
+            sim_port_run_ticks(nseg * D + 2u * D);
+
+            const double commanded = (double)(nseg * D - d) * per_tick;
+            const double emitted = (double)count_rising(&g_sim_trace, axis);
+            CHECK(emitted <= commanded + 1.0);
+            CHECK(commanded - emitted
+                  <= (double)nseg * ((double)(q + g) * per_tick + 1.0));
+        }
+    }
+}
+
 static void test_reversal_at_half_boundary(void)
 {
-    TCASE("reversal on/near a half boundary costs only window + guard");
+    TCASE("reversal on a half boundary: ceiling profile");
+    reversal_at_half_boundary(PROFILE_ALL_CEIL);
+    TDONE();
+    TCASE("reversal on a half boundary: 200 kHz profile");
+    reversal_at_half_boundary(PROFILE_200K);
+    TDONE();
+    TCASE("reversal on a half boundary: 200/50 kHz profile");
+    reversal_at_half_boundary(PROFILE_MIXED);
+    TDONE();
+    TCASE("reversal on a half boundary: wide spread profile");
+    reversal_at_half_boundary(PROFILE_WIDE_SPREAD);
+    TDONE();
+}
 
-    stepgen_axis_timing_t tm;
-    CHECK(stepgen_init());
-    CHECK(stepgen_get_axis_timing(MOTION_AXIS_Y, &tm));
-    const uint32_t q = tm.trail_ticks, g = tm.guard_ticks;
+/* Commanding an axis at exactly its configured maximum must be accepted for
+ * ANY maximum, including one that is not a whole fraction of the tick. */
+static void test_exact_axis_max_accepted(void)
+{
+    TCASE("every axis maximum can be commanded exactly");
+    uint32_t prof[MOTION_AXIS_COUNT];
+    for (uint32_t i = 0; i < MOTION_AXIS_COUNT; i++) { prof[i] = CEIL_HZ; }
 
-    for (uint32_t d = 0; d <= q + 1u; d++) {
-        begin();
-        const uint32_t D = 4u * STEPGEN_HALF_TICKS;
-        const uint32_t nseg = 12u;
-        for (uint32_t i = 0; i < nseg; i++) {
-            double hz[MOTION_AXIS_COUNT] = {0};
-            hz[MOTION_AXIS_Y] = (i & 1u) ? -CEIL : CEIL;
-            submit((i == 0u) ? D - d : D, hz, i + 1u);   /* all ends at k*D - d */
-        }
-        double zero[MOTION_AXIS_COUNT] = {0};
-        submit(4u * D, zero, nseg + 1u);
-        CHECK(stepgen_start());
-        sim_port_run_ticks(nseg * D + 2u * D);
-
-        const uint32_t commanded = (nseg * D - d) / 2u;
-        const uint32_t emitted = count_rising(&g_sim_trace, MOTION_AXIS_Y);
-        /* One rate tick in two carries: q + g silent ticks per reversal. */
-        CHECK(emitted <= commanded);
-        CHECK(commanded - emitted <= nseg * ((q + g) / 2u + 1u));
+    for (uint32_t f = CEIL_HZ / 100u; f <= CEIL_HZ; f += 997u) {
+        prof[1] = f;
+        CHECK(stepgen_init());
+        CHECK(stepgen_configure_axis_rates(prof));
+        CHECK(stepgen_enable_drives());
+        double hz[MOTION_AXIS_COUNT] = {0};
+        hz[1] = (double)f;
+        submit(STEPGEN_HALF_TICKS, hz, 1u);
+        hz[1] = -(double)f;
+        submit(STEPGEN_HALF_TICKS, hz, 2u);
+        hz[1] = (double)f + 2.0;
+        CHECK(!try_submit(STEPGEN_HALF_TICKS, hz, 3u));
     }
     TDONE();
 }
@@ -1073,6 +1118,7 @@ int main(void)
     test_axis_cap_and_config();
     test_dir_margins_all_profiles();
     test_reversal_at_half_boundary();
+    test_exact_axis_max_accepted();
     test_starvation();
     test_underrun_is_fatal();
     test_estop_and_recovery();

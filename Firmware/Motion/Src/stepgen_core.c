@@ -202,7 +202,11 @@ bool stepgen_core_segment_ok(const stepgen_core_t *c, const motion_segment_t *se
         return false;
     }
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
-        if (abs_rate(seg->rate[a]) > c->timing[a].max_inc) {
+        /* max_inc is truncated; a rate converted by rounding to nearest
+         * (stepgen_rate_from_hz(), the protocol) can be one LSB above it
+         * when it asks for exactly the axis maximum. apply_segment() clamps
+         * that LSB, so the DDA never runs faster than max_inc. */
+        if (abs_rate(seg->rate[a]) > c->timing[a].max_inc + 1u) {
             return false;       /* faster than this axis was configured for */
         }
     }
@@ -390,6 +394,9 @@ static void apply_segment(stepgen_core_t *c, uint32_t at_tick)
         const int8_t new_sign = (r > 0) ? (int8_t)1 : ((r < 0) ? (int8_t)-1 : (int8_t)0);
 
         ax->inc = abs_rate(r);
+        if (ax->inc > c->timing[a].max_inc) {
+            ax->inc = c->timing[a].max_inc;     /* the rounding LSB */
+        }
 
         if (new_sign == 0) {
             ax->dir_sign = 0;       /* rate zero: leave DIR where it is */

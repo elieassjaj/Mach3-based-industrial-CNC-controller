@@ -1081,7 +1081,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 
 ## 7. What the host test suite already establishes
 
-`cd Firmware && make test` — 6394 motion checks, 151 input/E-STOP checks,
+`cd Firmware && make test` — 16521 motion checks, 151 input/E-STOP checks,
 1160 output/spindle checks, 130 network checks and 416 protocol checks,
 all passing at the time of writing. `make test-2mhz` runs the same suites
 rebuilt at the original 2 MHz ceiling (all passing), so the tests are
