@@ -2650,6 +2650,12 @@ driver.
   number of ticks since the last carry. At arming time the target half is
   pushed back until the window is free; this can cost one more half of
   reversal latency (256 µs at the default ring), only for the reversing axis.
+  *Correction after HV-60a:* choosing a later half is not enough. A segment
+  that reverses on, or less than `q` ticks before, a half boundary found the
+  last pulse already in the ring and always slipped by a half. The filler now
+  looks at the next queued segment and stops a reversing axis `q` ticks before
+  the boundary, so such a reversal costs `q + g` silent ticks. If the next
+  segment is not yet queued, the later-half rule still protects the hold time.
 - **Fit.** The leading guard and the trailing window must together fit in one
   ring half, otherwise the configuration is refused. At the default ring that
   limits the spread between the fastest and the slowest axis to roughly
@@ -2734,13 +2740,16 @@ argument.
    Phase 2/3 packet and the Mach3 plugin set them, `stepgen_configure_axis_rates()`
    is called from firmware or the debugger (`stepgen_stim_set_rates()`), and the
    default profile (all axes 1 MHz) applies.
-6. *Reversal latency grows by up to one half* (256 µs at the default ring)
-   for the reversing axis, which is frozen meanwhile (its DDA phase is held,
-   so no step is lost). Contouring accuracy at a reversal at speed is
-   therefore the planner's concern; a planner that decelerates through zero
-   at a reversal does not notice.
+6. *A reversing axis loses the steps that fall in its silent time.* The DDA
+   phase is held, but the segment's time runs on, so those steps are never
+   emitted (an earlier revision of this item said no step is lost; that was
+   wrong). On or near a half boundary it is `q + g` ticks (4 steps at the
+   1 MHz ceiling). In the middle of a half it is up to one half, 256 µs at the
+   default ring, which predates this ADR (ADR-006) and is still open. A planner
+   that reverses through zero speed loses a small fraction of a step per
+   reversal; `STATUS.pos_output` reports what was really emitted.
 
-**Validation result:** Host: `make test` (all five suites, 6,302 motion
+**Validation result:** Host: `make test` (all five suites, 6,394 motion
 checks) and `make test-2mhz` pass; `make test-arm` 0 mismatches (the emission
 loop is untouched); the new tests were mutation-checked (removing the trailing
 window or the widening makes them fail). **Hardware: TBD.**

@@ -955,6 +955,41 @@ static void test_dir_margins_profile(const char *name, const uint32_t prof[MOTIO
     TDONE();
 }
 
+/* A reversal that lands on, or just before, a ring-half boundary must cost
+ * only the quiet window plus the guard - not a whole half (HV-60a found 252
+ * steps lost per reversal at the ceiling). */
+static void test_reversal_at_half_boundary(void)
+{
+    TCASE("reversal on/near a half boundary costs only window + guard");
+
+    stepgen_axis_timing_t tm;
+    CHECK(stepgen_init());
+    CHECK(stepgen_get_axis_timing(MOTION_AXIS_Y, &tm));
+    const uint32_t q = tm.trail_ticks, g = tm.guard_ticks;
+
+    for (uint32_t d = 0; d <= q + 1u; d++) {
+        begin();
+        const uint32_t D = 4u * STEPGEN_HALF_TICKS;
+        const uint32_t nseg = 12u;
+        for (uint32_t i = 0; i < nseg; i++) {
+            double hz[MOTION_AXIS_COUNT] = {0};
+            hz[MOTION_AXIS_Y] = (i & 1u) ? -CEIL : CEIL;
+            submit((i == 0u) ? D - d : D, hz, i + 1u);   /* all ends at k*D - d */
+        }
+        double zero[MOTION_AXIS_COUNT] = {0};
+        submit(4u * D, zero, nseg + 1u);
+        CHECK(stepgen_start());
+        sim_port_run_ticks(nseg * D + 2u * D);
+
+        const uint32_t commanded = (nseg * D - d) / 2u;
+        const uint32_t emitted = count_rising(&g_sim_trace, MOTION_AXIS_Y);
+        /* One rate tick in two carries: q + g silent ticks per reversal. */
+        CHECK(emitted <= commanded);
+        CHECK(commanded - emitted <= nseg * ((q + g) / 2u + 1u));
+    }
+    TDONE();
+}
+
 static void test_dir_margins_all_profiles(void)
 {
     test_dir_margins_profile("DIR margins: all axes at the ceiling", PROFILE_ALL_CEIL);
@@ -1037,6 +1072,7 @@ int main(void)
     test_wide_pulses();
     test_axis_cap_and_config();
     test_dir_margins_all_profiles();
+    test_reversal_at_half_boundary();
     test_starvation();
     test_underrun_is_fatal();
     test_estop_and_recovery();

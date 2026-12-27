@@ -710,6 +710,50 @@ static void widen_run(stepgen_core_t *c, uint32_t at, uint32_t n)
     }
 }
 
+/**
+ * Trailing quiet window (ADR-018), reserved BEFORE the pulses are written.
+ *
+ * apply_segment() can only choose a target half for pulses that are already
+ * in the ring: if a reversing segment starts on (or just before) a half
+ * boundary, the last pulse is too close and the whole reversal slips by a
+ * half, idling the axis for half_ticks. So when the current segment ends
+ * within trail_ticks of this half's boundary and the next one reverses the
+ * axis, the axis stops trail_ticks before that boundary instead.
+ *
+ * @param rel_boundary  ticks from the start of this run to the half boundary.
+ * @param[out] stop     per axis: ticks from the start of this run after which
+ *                      the axis must not start a pulse; UINT32_MAX if none.
+ *
+ * Purely an optimisation of where the axis goes quiet: the hold time is
+ * still enforced by apply_segment() whatever this function does.
+ */
+static void plan_quiet_stop(const stepgen_core_t *c, uint32_t rel_boundary,
+                            uint32_t stop[MOTION_AXIS_COUNT])
+{
+    motion_segment_t next;
+
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { stop[a] = UINT32_MAX; }
+
+    if (c->seg_remaining > rel_boundary || c->queue == NULL
+        || !msq_peek(c->queue, &next)) {
+        return;                 /* segment outlives this half, or unknown */
+    }
+    const uint32_t short_by = rel_boundary - c->seg_remaining;
+
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        const stepgen_axis_t *ax = &c->axis[a];
+        const uint32_t q = c->timing[a].trail_ticks;
+        const int want = wanted_dir_level(c, &next, a);
+        if (want < 0 || !ax->dir_known || short_by >= q) {
+            continue;
+        }
+        const uint8_t level = ax->armed ? ax->armed_level : ax->dir_level;
+        if ((uint8_t)want != level) {
+            stop[a] = (rel_boundary > q) ? rel_boundary - q : 0u;
+        }
+    }
+}
+
 void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
                             uint32_t logical_index)
 {
@@ -759,15 +803,22 @@ void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
         /* A DIR guard pauses one axis for a few ticks. Rather than testing
          * it inside the hot loop, the run is cut at the tick the guard
          * expires and the axis runs at zero rate until then - which also
-         * freezes its accumulator, so no step is lost across a reversal. */
+         * freezes its accumulator. The steps that fall inside the pause are
+         * not emitted later: the segment's time runs on. */
+        uint32_t stop[MOTION_AXIS_COUNT];
+        plan_quiet_stop(c, n - done, stop);
+
         for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
             stepgen_axis_t *ax = &c->axis[a];
             if (ax->inc != 0u && tick_ge(ax->block_until_tick, t0 + 1u)) {
                 const uint32_t until = ax->block_until_tick - t0;
                 eff[a] = 0u;
                 if (until < k) { k = until; }
+            } else if (stop[a] == 0u) {
+                eff[a] = 0u;            /* quiet ahead of a reversal */
             } else {
                 eff[a] = ax->inc;
+                if (ax->inc != 0u && stop[a] < k) { k = stop[a]; }
             }
         }
 

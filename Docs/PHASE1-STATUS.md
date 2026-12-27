@@ -196,7 +196,7 @@ statically. Plenty of headroom in both regions for Phases 2-4.
 
 Reproduce with `cd Firmware && make test && make bench && make arm`.
 
-### Host verification — 1150 checks, 0 failures (Phase 1 record; the current suite is 6302 motion checks, ceiling-relative, plus `make test-2mhz` and `make test-arm` — see ADR-017)
+### Host verification — 1150 checks, 0 failures (Phase 1 record; the current suite is 6394 motion checks, ceiling-relative, plus `make test-2mhz` and `make test-arm` — see ADR-017)
 
 ```
   2 MHz on X: one-tick pulse, one-tick gap, exact count   ok

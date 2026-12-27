@@ -48,6 +48,19 @@ bool msq_pop(motion_segment_queue_t *q, motion_segment_t *out)
     return true;
 }
 
+bool msq_peek(const motion_segment_queue_t *q, motion_segment_t *out)
+{
+    const uint32_t tail = q->tail;
+    const uint32_t head = q->head;
+
+    if (head == tail) {
+        return false;                       /* empty */
+    }
+    MSQ_BARRIER();                          /* read index before payload */
+    *out = q->buf[tail & MSQ_MASK];
+    return true;
+}
+
 uint32_t msq_count(const motion_segment_queue_t *q)
 {
     return (uint32_t)(q->head - q->tail);

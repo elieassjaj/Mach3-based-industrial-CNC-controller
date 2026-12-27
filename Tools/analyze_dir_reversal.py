@@ -175,8 +175,11 @@ def main():
         if step_hi.n and a.width_ns is not None:
             # A width is a nominal value, not a minimum: the sample can
             # shorten or lengthen a measured pulse by one sample.
-            ok = (step_hi.lo * 1e9 + a.sample_ns >= a.width_ns and
-                  step_hi.hi * 1e9 - a.sample_ns <= a.width_ns)
+            # 0.5 ns of slack: the sample period is rounded (41.7 ns), and
+            # an exactly-one-sample error must not fail on that rounding.
+            tol = a.sample_ns + 0.5
+            ok = (step_hi.lo * 1e9 + tol >= a.width_ns and
+                  step_hi.hi * 1e9 - tol <= a.width_ns)
             print("  %-26s measured %9.1f .. %9.1f ns  nominal %9.1f ns "
                   "(+/- 1 sample)  -> %s"
                   % ("STEP high width", step_hi.lo * 1e9, step_hi.hi * 1e9,
