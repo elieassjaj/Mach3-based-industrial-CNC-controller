@@ -180,22 +180,37 @@ void stepgen_port_start(void)
     STEPGEN_TIM->CR1 |= TIM_CR1_CEN;
 }
 
-void stepgen_port_stop(void)
+/* Disabling an enabled stream sets TCIF, so the ring interrupts are masked in
+ * the same write as EN. Left unmasked, the boundary handler ran between the
+ * disable and the pins being forced low, holding a STEP pin high for a whole
+ * refill (54 us, HV-60b) and committing step counts for a stopped ring. */
+#define STEPGEN_DMA_STOP_BITS  (DMA_SxCR_EN | DMA_SxCR_TCIE | DMA_SxCR_HTIE \
+                              | DMA_SxCR_TEIE | DMA_SxCR_DMEIE)
+
+static void stop_ring(void)
 {
+    const uint32_t step_low = ((uint32_t)STEP_PINS_MASK_GPIOA) << 16;
+
     STEPGEN_TIM->CR1 &= ~(uint32_t)TIM_CR1_CEN;
     STEPGEN_TIM->DIER = 0;
-    STEPGEN_DMA_STREAM->CR &= ~DMA_SxCR_EN;
-    STEPGEN_GPIO_STEP->BSRR = ((uint32_t)STEP_PINS_MASK_GPIOA) << 16;
+    STEPGEN_GPIO_STEP->BSRR = step_low;     /* before anything can delay it */
+    STEPGEN_DMA_STREAM->CR &= ~(uint32_t)STEPGEN_DMA_STOP_BITS;
+    while ((STEPGEN_DMA_STREAM->CR & DMA_SxCR_EN) != 0u) { /* in flight */ }
+    STEPGEN_GPIO_STEP->BSRR = step_low;     /* that transfer may have set one */
+    STEPGEN_DMA_IFCR = STEPGEN_DMA_CLR_ALL;
+    NVIC_ClearPendingIRQ(STEPGEN_DMA_IRQn);
+}
+
+void stepgen_port_stop(void)
+{
+    stop_ring();
 }
 
 void stepgen_port_halt_hold(void)
 {
     /* ADR-010: a paused command stream stops STEP output but must NOT
      * de-energise the drives, or an axis could drift or drop under load. */
-    STEPGEN_TIM->CR1 &= ~(uint32_t)TIM_CR1_CEN;
-    STEPGEN_TIM->DIER = 0;
-    STEPGEN_DMA_STREAM->CR &= ~DMA_SxCR_EN;
-    STEPGEN_GPIO_STEP->BSRR = ((uint32_t)STEP_PINS_MASK_GPIOA) << 16;
+    stop_ring();
 }
 
 void stepgen_port_emergency_stop(void)
@@ -207,7 +222,7 @@ void stepgen_port_emergency_stop(void)
     STEPGEN_TIM->DIER = 0;
     STEPGEN_GPIO_STEP->BSRR = ((uint32_t)STEP_PINS_MASK_GPIOA) << 16;
     STEPGEN_GPIO_EN->BSRR   = en_bsrr(false);        /* drives disabled */
-    STEPGEN_DMA_STREAM->CR &= ~DMA_SxCR_EN;
+    STEPGEN_DMA_STREAM->CR &= ~(uint32_t)STEPGEN_DMA_STOP_BITS;
     s_enabled = false;
 }
 

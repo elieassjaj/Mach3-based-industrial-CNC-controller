@@ -268,10 +268,18 @@ static void finish_stimulus(uint32_t next_seq)
             i++;
         }
     }
-    /* Every real segment is now in the ring or already played; the ring
-     * leads playback by at most one ring (0.5 ms). 5 ms is well inside the
-     * ~16 ms of idle still queued, so no starvation can occur here. */
-    spin_cycles(STEPGEN_TIM_CLK_HZ / 200u);
+    /* Every real segment has now been taken from the queue, but the last one
+     * may still be filling (up to two rings) and the ring leads playback by
+     * another ring. Wait in half-ring units of the CURRENT tick - a fixed
+     * 5 ms stopped a 400 kHz-tick run mid-motion (HV-60b). Half the queue
+     * depth is well past that and well inside the idle still queued, so no
+     * starvation can occur here. */
+    const uint32_t half_cycles = (uint32_t)(
+        ((uint64_t)STEPGEN_HALF_TICKS * STEPGEN_TIM_CLK_HZ)
+        / stepgen_port_get_tick_hz());
+    for (uint32_t i = 0; i < MOTION_SEGMENT_QUEUE_DEPTH / 2u; i++) {
+        spin_cycles(half_cycles);
+    }
     stepgen_stop();
 }
 

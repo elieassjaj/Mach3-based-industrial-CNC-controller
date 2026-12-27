@@ -728,6 +728,15 @@ can see what changed. Phase 5 closed the output rows the same way:
 
 ---
 
+**`pos_output` after a stop during motion.** The count is committed one ring
+half at a time, and a stop discards the ring. After a `STOP`, abort, timeout or
+fault taken while an axis is moving, `pos_output` can differ from the pulses
+really emitted by up to one ring half of steps (512 ticks: 256 steps at the
+axis maximum on the fastest axes). After a stop at rest it is exact. Open item;
+an exact count needs the DMA position at the stop (found by HV-60b).
+
+---
+
 ## 12. Conformance
 
 A host implementation conforms to v1 if it:
