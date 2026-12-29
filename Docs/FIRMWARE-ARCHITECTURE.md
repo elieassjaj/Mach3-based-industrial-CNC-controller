@@ -2752,14 +2752,18 @@ argument.
 *Correction (refill cost).* The first widening pass searched the run for each
 wide axis (HV-60d: 29,913 of 43,008 cycles with three wide axes). It now takes
 each pulse's tick from the DDA phase: one division per wide axis and run, then
-additions, so its cost follows the number of pulses. Board figure: TBD.
+additions, so its cost follows the number of pulses. That first version
+measured 22,037 cycles (51.2 %), and its cost with four 2-tick axes was higher
+still (about 80 %, estimated from an instruction count). The loop is now out of
+line, with no inner loop for widths 2 and 3: about 13 instructions per 2-tick
+pulse. Board figures for the second version: TBD (HV-60d, HV-60f).
 
 *Correction (exact maximum).* `max_inc` is truncated while the host rounds to
 nearest, so commanding an axis at exactly its maximum was rejected whenever
 that maximum is not a whole fraction of the tick (100 kHz or 40 kHz beside
 1 MHz). One LSB above `max_inc` is now accepted and clamped to `max_inc`.
 
-**Validation result:** Host: `make test` (all five suites, 16,594 motion
+**Validation result:** Host: `make test` (all five suites, 16,667 motion
 checks) and `make test-2mhz` pass; `make test-arm` 0 mismatches (the emission
 loop is untouched); the new tests were mutation-checked (removing the trailing
 window or the widening makes them fail). **Hardware: TBD.**
