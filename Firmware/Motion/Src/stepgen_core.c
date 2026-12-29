@@ -666,6 +666,78 @@ static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
 
 /* ---------------------------------------------------------------------- */
 
+/* OR @p bit into the @p cnt words from @p x. */
+static inline __attribute__((always_inline))
+void or_words(uint32_t *x, uint32_t cnt, uint32_t bit)
+{
+    if ((cnt & 1u) != 0u) {
+        *x++ |= bit;
+    }
+    /* In pairs: two loads and two stores back to back pipeline. */
+    for (cnt >>= 1u; cnt != 0u; cnt--) {
+        const uint32_t a = x[0], b = x[1];
+        x[0] = a | bit;
+        x[1] = b | bit;
+        x += 2;
+    }
+}
+
+/* The per-pulse loop, with @p k = width - 1 words to add to each pulse.
+ * Inlined once per constant k below, so that the narrow widths (the ones
+ * with the most pulses) have no inner loop at all. */
+static inline __attribute__((always_inline))
+uint32_t widen_k(uint32_t *buf, uint32_t n, uint32_t inc, uint32_t phase0,
+                 uint32_t k, uint32_t bit)
+{
+    uint32_t i = ~phase0 / inc;                 /* tick of the first carry */
+    if (i >= n) {
+        return 0u;
+    }
+    uint32_t p = phase0 + inc * (i + 1u);       /* phase right after it */
+
+    /* Carries are q or q + 1 ticks apart, with no further division. */
+    const uint32_t q    = UINT32_MAX / inc;
+    const uint32_t qinc = q * inc;
+    /* Clamped so that i cannot overflow; >= n means "past the run" anyway. */
+    const uint32_t step = (q < n) ? q : n;
+
+    /* Pulses lying wholly inside the run. */
+    while (i + k < n) {
+        or_words(buf + i + 1u, k, bit);
+        const uint32_t t = p + qinc;
+        const uint32_t late = (t >= p) ? 1u : 0u;   /* q + 1 ticks, not q */
+        p = (late != 0u) ? t + inc : t;
+        i += step + late;
+    }
+
+    /* At most one more, cut by the end of the run. */
+    if (i >= n) {
+        return 0u;
+    }
+    or_words(buf + i + 1u, n - i - 1u, bit);
+    return i + k + 1u - n;
+}
+
+/**
+ * Widen one axis pulse by pulse: the DDA is linear, so the tick of every
+ * carry follows from the phase and no word has to be searched. @p phase0 is
+ * the accumulator before these @p n ticks, @p w the width in ticks (>= 2).
+ * Returns the high ticks still owed after the run. Kept out of line so that
+ * the loop has the registers to itself.
+ */
+static __attribute__((noinline))
+uint32_t widen_pulses(uint32_t *buf, uint32_t n, uint32_t inc, uint32_t phase0,
+                      uint32_t w, uint32_t bit)
+{
+    if (w == 2u) {
+        return widen_k(buf, n, inc, phase0, 1u, bit);
+    }
+    if (w == 3u) {
+        return widen_k(buf, n, inc, phase0, 2u, bit);
+    }
+    return widen_k(buf, n, inc, phase0, w - 1u, bit);
+}
+
 /**
  * ADR-018: widen the one-tick pulses of every axis whose width is more than
  * one tick, over the freshly emitted words [at, at + n) of the ring.
@@ -707,40 +779,10 @@ static void widen_run(stepgen_core_t *c, uint32_t at, uint32_t n,
         }
         /* emit_run() has already advanced the accumulator over these n
          * ticks. Tick i carries when the phase wraps on its (i+1)th add. */
-        const uint32_t phase0 = ax->phase - inc * n;
-        uint32_t i = ~phase0 / inc;             /* tick of the first carry */
-        if (i >= n) {
-            continue;
-        }
-        uint32_t p = phase0 + inc * (i + 1u);   /* phase right after it */
-
-        /* Carries are q or q + 1 ticks apart, with no further division. */
-        const uint32_t q    = UINT32_MAX / inc;
-        const uint32_t qinc = q * inc;
-
-        for (;;) {
-            uint32_t end = i + w;
-            if (end > n) {
-                ax->hi_left = end - n;          /* owed to the next fill */
-                end = n;
-            }
-            for (uint32_t j = i + 1u; j < end; j++) {
-                buf[j] |= bit;
-            }
-            if (q >= n) {
-                break;                          /* next one is past the run */
-            }
-            const uint32_t t = p + qinc;
-            if (t < p) {
-                i += q;
-                p = t;
-            } else {
-                i += q + 1u;
-                p = t + inc;
-            }
-            if (i >= n) {
-                break;
-            }
+        const uint32_t owed = widen_pulses(buf, n, inc, ax->phase - inc * n,
+                                           w, bit);
+        if (owed != 0u) {
+            ax->hi_left = owed;     /* a new pulse: any older one is over */
         }
     }
 }

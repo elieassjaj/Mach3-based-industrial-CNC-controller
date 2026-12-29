@@ -1039,10 +1039,9 @@ static void test_exact_axis_max_accepted(void)
  * tick from the DDA phase, so every pulse must still be exactly width_ticks
  * long and there must be exactly one per counted step, whatever the run
  * boundaries and rates are. */
-static void test_wide_pulses_changing_rates(void)
+static void wide_pulses_changing_rates(const uint32_t profile[MOTION_AXIS_COUNT])
 {
-    TCASE("wide pulses stay exact while rates change");
-    begin_profile(PROFILE_WIDE_SPREAD);
+    begin_profile(profile);
 
     uint32_t lfsr = 0xACE1u;
     uint32_t total = 0u;
@@ -1050,7 +1049,7 @@ static void test_wide_pulses_changing_rates(void)
         double hz[MOTION_AXIS_COUNT] = {0};
         for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
             lfsr = (lfsr >> 1) ^ ((0u - (lfsr & 1u)) & 0xB400u);
-            const double f = (double)PROFILE_WIDE_SPREAD[a];
+            const double f = (double)profile[a];
             hz[a] = ((lfsr % 5u) == 0u) ? 0.0
                   : ((lfsr % 5u) == 1u) ? f : f * (double)(lfsr % 997u) / 997.0;
         }
@@ -1083,6 +1082,16 @@ static void test_wide_pulses_changing_rates(void)
         CHECK(pulses > 0u);
         CHECK_EQI(pulses, (uint32_t)st.pos_planned[a]);
     }
+}
+
+static void test_wide_pulses_changing_rates(void)
+{
+    TCASE("wide pulses stay exact while rates change");
+    /* Widths 2 and 3 have their own loops in the widening pass. */
+    static const uint32_t narrow[MOTION_AXIS_COUNT] =
+        { 1000000u, 500000u, 333333u, 250000u, 500000u };
+    wide_pulses_changing_rates(PROFILE_WIDE_SPREAD);
+    wide_pulses_changing_rates(narrow);
     TDONE();
 }
 
