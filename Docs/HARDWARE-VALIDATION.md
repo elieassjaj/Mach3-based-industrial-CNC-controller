@@ -629,6 +629,17 @@ had not run. Where the CPU was is not yet known. One candidate, not verified:
 the debugger halts the core on entry to the fault (vector catch), before the
 handler's first instruction. Resume after the pause and read the CPU state.
 
+*HV-16b, second run* (2026-12-29, as reported; same firmware). GDB reported
+`SIGTRAP` at the first line of `HardFault_Handler`: the debugger did halt the
+core on fault entry, confirming the candidate above; STEP replayed while it was
+halted. On Resume the handler ran: STEP stopped after a 6.435 s train and
+`PD15` rose to disabled 0.6 µs after the last edge, no edge in the following
+23 s. `$pc` in the handler's loop, `TIM8->CR1` 0x80 (`CEN` 0). **The handler's
+shutdown is confirmed. The time from fault to stop was not measured**, because
+the debugger held the core. To measure it, clear `DEMCR.VC_HARDERR` before the
+call (`set *(unsigned int *)0xE000EDFC &= ~0x400`); expected train about
+99.5 ms.
+
 ### HV-17 — Command-stream pause holds position with drives live
 
 The counterpart to HV-16, and the one that is easy to get backwards.
@@ -1218,7 +1229,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-14 re-run on the ADR-018 build | **PASS** (as reported) | See HV-60a, second reversal run: setup ≥ 1,833 ns, hold ≥ 2,625 ns from the falling edge, no DIR glitch, 0 underruns | 2026-12-27 | Axis Y only, no Ethernet or input load. The first run found the half-boundary defect |
 | HV-60a..f Per-axis timing profiles (ADR-018) | **60a PASS** (reversal and 10 s count, as reported); **60b PASS** (reversal and count, as reported); **60c PASS** (both reversals and count, as reported; one filtered analyser spike on B); **60d PASS** (count and reversal, refill 45.3 %, as reported); extra low-rate run (200 kHz to 100 Hz) PASS; **60f PASS** (worst-case refill 47.6 %, as reported); **60e PASS** (rejected, default timing kept, as reported) | — | — | 60a default, 60b 200 kHz, 60c 200/50 kHz mixed, 60d wide spread, 60e rejection, 60f refill worst case. Only the 1 MHz default's old values have ever been measured |
 | HV-15 Ethernet isolation | NOT RUN | — | — | Phase 2 code now exists; needs the board |
-| HV-16 Underrun safety | **PARTIAL** (as reported) | Fault and shutdown after a 10 ms stall: EN off 63 ns after the last STEP edge; STEP replayed during the stall (architectural). HV-16b (CPU fault) not passed, cause open | 2026-12-29 | Owner decision on a hardware watchdog is open |
+| HV-16 Underrun safety | **PARTIAL** (as reported) | Fault and shutdown after a 10 ms stall: EN off 63 ns after the last STEP edge; STEP replayed during the stall (architectural). HV-16b: fault handler stops STEP and EN (after debugger resume); fault-to-stop time not measured | 2026-12-29 | Owner decision on a hardware watchdog is open |
 | HV-17 Pause holds with EN live | NOT RUN | — | — | ADR-010 |
 | HV-18 E-STOP response | PARTIAL | EN cut only, at idle (see ESTOP-01) | 2026-11-11 | STEP-in-motion and loaded-link halves still open: ESTOP-02, ESTOP-03. **The one that matters** *ESTOP-02/03 are NOT RUN and must be run on the current configuration.* |
 | ESTOP-01 EN cut, latch, explicit clear | **PASS** | worst PE2↓→PD15 disable Δt₁ = **1.55 µs** over 10 trials (1.40 µs max of first 5, 1.55 µs max of last 5) | 2026-11-11 (as reported) | Bench, drivers/motors/relay absent, no motion. HEAD `97df451`, `CNC_EN_ACTIVE_HIGH=0`. Steps A–F all as expected. Not reported: per-trial values, scope photo, PE2 fall time. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
