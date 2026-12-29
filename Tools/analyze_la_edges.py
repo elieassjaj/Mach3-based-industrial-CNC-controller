@@ -189,8 +189,11 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
         rawrise = [0] * nch
         glitch = [0] * nch
         pend = [None] * nch
+        few = [[] for _ in range(nch)]     # first edges, for near-idle lines
 
         def edge(c, t, v):
+            if len(few[c]) < 6:
+                few[c].append((t, v))
             if v == 1:
                 lr = last_rise[c]
                 if first_rise[c] is None:
@@ -276,8 +279,14 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
     for c in range(nch):
         print("\n== %s ==" % names[c])
         if cnt[c] < 3:
-            print("  no edges (not connected / idle)" if cnt[c] == 0
-                  else "  fewer than 3 rising edges (%d)" % cnt[c])
+            # An enable or fault line: the edge times are the result.
+            if not few[c]:
+                print("  no edges (not connected / idle)")
+            else:
+                print("  fewer than 3 rising edges (%d)" % cnt[c])
+                for t_e, v_e in few[c]:
+                    print("  %-19s : %.9f s"
+                          % ("rising edge" if v_e else "falling edge", t_e))
             continue
         span = last_rise[c] - first_rise[c]
         freq = (cnt[c] - 1) / span
@@ -288,6 +297,9 @@ def stream_vcd(path, names_arg, expect_hz, binw, tick_hz=None,
                   % (min_width_ns, rawrise[c], glitch[c]))
         print("  first/last rising   : %.6f s / %.6f s  (train length %.6f s)"
               % (first_rise[c], last_rise[c], span))
+        t_end = max(last_rise[c], last_fall[c] or 0.0)
+        print("  last edge           : %.9f s (%s)"
+              % (t_end, "rising" if t_end == last_rise[c] else "falling"))
         if binw > 0:
             b = bins[c]
             print("  rising edges per %.3g s bin from the first edge: %s"

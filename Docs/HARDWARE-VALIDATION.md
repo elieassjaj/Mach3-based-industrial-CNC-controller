@@ -590,6 +590,18 @@ This is a safety test: a stale replay is uncommanded machine motion.
 > mitigation (an independent watchdog that stops TIM8/EN, or a driver-side
 > timeout) is an owner decision. No watchdog exists in the firmware today.
 
+*Repeatable form.* `call stepgen_stim_underrun(10)` (self-test build, default
+profile): all five axes at 1 MHz, after 100 ms the refill interrupt is held
+off for 10 ms with `BASEPRI`, then released. Capture `PA8` and `PD15`
+(`analyze_la_edges.py --stream --names STEP,EN --expect-hz 1000000,0`).
+
+*Expected.* STEP runs about 110 ms (100 ms plus the stall: the replay), then
+stops; `PD15` goes to the disabled level (HIGH, `CNC_EN_ACTIVE_HIGH=0`) within
+microseconds of the last edge and no STEP edge follows. `g_state` FAULT,
+`faults` 1 (`BUFFER_UNDERRUN`), `g_underruns` 1. The STEP count on the wire
+exceeds `pos_output` by about the pulses replayed: after this fault the
+position is lost and the machine must be homed again.
+
 ### HV-17 — Command-stream pause holds position with drives live
 
 The counterpart to HV-16, and the one that is easy to get backwards.
@@ -597,7 +609,7 @@ The counterpart to HV-16, and the one that is easy to get backwards.
 *Method.* Run at the 1 MHz ceiling, then stop feeding segments.
 
 *Pass.* STEP stops, `STEPGEN_FAULT_SEGMENT_STARVED` is reported, and
-**`EN` stays HIGH** — per ADR-010's owner-confirmed decision, so a paused
+**`EN` stays enabled** (`PD15` LOW with `CNC_EN_ACTIVE_HIGH=0`) — per ADR-010's owner-confirmed decision, so a paused
 link never de-energises a stepper and lets an axis drift or drop under
 load. Verify with a meter on PD15, and mechanically by confirming the
 axis still resists being turned by hand.

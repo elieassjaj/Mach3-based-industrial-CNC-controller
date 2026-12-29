@@ -206,7 +206,7 @@ static void hv06_en_polarity(void)
  * stores their addresses into this volatile global, which the compiler
  * cannot fold away at any optimisation level, so they stay in any image
  * that carries the self-test (CNC_RUN_SELFTEST_AT_BOOT=1). */
-volatile uintptr_t g_stepgen_stim_keep[6];
+volatile uintptr_t g_stepgen_stim_keep[7];
 
 bool stepgen_selftest_run_all(void)
 {
@@ -217,6 +217,7 @@ bool stepgen_selftest_run_all(void)
     g_stepgen_stim_keep[3] = (uintptr_t)&stepgen_stim_set_rates;
     g_stepgen_stim_keep[4] = (uintptr_t)&stepgen_stim_dump_timing;
     g_stepgen_stim_keep[5] = (uintptr_t)&stepgen_stim_dir_reversal_axis;
+    g_stepgen_stim_keep[6] = (uintptr_t)&stepgen_stim_underrun;
 
     /* First, before any test drives the pins: it reads the boot state. */
     hv06_en_polarity();
@@ -426,4 +427,40 @@ bool stepgen_stim_mixed_rates(uint32_t seconds)
         if (hz[a] > (double)m) { hz[a] = (double)m; }
     }
     return queue_constant(hz, seconds);
+}
+
+bool stepgen_stim_underrun(uint32_t stall_ms)
+{
+    /* BASEPRI at the refill interrupt's own priority holds it (and everything
+     * less urgent) off; E-STOP and the inputs stay live. A priority of 0
+     * cannot be masked this way. */
+    const uint32_t prio = NVIC_GetPriority(STEPGEN_DMA_IRQn);
+    if (stall_ms == 0u || stall_ms > 1000u || prio == 0u) {
+        return false;
+    }
+    motion_segment_t seg;
+    memset(&seg, 0, sizeof(seg));
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        seg.rate[a] = stepgen_rate_from_hz((double)stepgen_axis_max_rate_hz(a));
+    }
+    seg.duration_ticks = STEPGEN_HALF_TICKS;
+    if (!begin_stimulus()) {
+        return false;
+    }
+
+    const uint32_t ms_cycles = STEPGEN_TIM_CLK_HZ / 1000u;
+    const uint32_t t0 = DWT->CYCCNT;
+    while ((DWT->CYCCNT - t0) < 100u * ms_cycles) {
+        if (stepgen_queue_free() != 0u && stepgen_submit_segment(&seg)) {
+            seg.seq++;
+        }
+    }
+
+    const uint32_t basepri = __get_BASEPRI();
+    __set_BASEPRI(prio << (8u - __NVIC_PRIO_BITS));
+    __ISB();
+    spin_cycles(stall_ms * ms_cycles);
+    __set_BASEPRI(basepri);
+    __ISB();                /* the pending interrupt is taken here */
+    return true;
 }

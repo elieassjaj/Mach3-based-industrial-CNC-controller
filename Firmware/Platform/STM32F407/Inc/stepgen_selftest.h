@@ -74,4 +74,10 @@ bool stepgen_stim_dir_reversal_axis(uint32_t axis, uint32_t seconds);
 /** HV-13: five axes at deliberately incommensurate rates. */
 bool stepgen_stim_mixed_rates(uint32_t seconds);
 
+/** HV-16: every axis at its maximum for 100 ms, then the refill interrupt is
+ *  held off for @p stall_ms (1..1000) and released. The ring replays during
+ *  the stall; the engine must fault and stop as soon as the interrupt runs.
+ *  Leaves the engine in FAULT: reset before the next test. */
+bool stepgen_stim_underrun(uint32_t stall_ms);
+
 #endif /* STEPGEN_SELFTEST_H */
