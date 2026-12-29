@@ -25,6 +25,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "io_port.h"
+#include "stepgen_port.h"
 
 #include "stepgen.h"
 #include "stepgen_selftest.h"
@@ -289,6 +291,9 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  /* The DMA keeps replaying STEP without the CPU: stop the outputs. */
+  stepgen_port_emergency_stop();
+  io_port_emergency_off();
   while (1)
   {
   }

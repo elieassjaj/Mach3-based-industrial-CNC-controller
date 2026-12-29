@@ -80,4 +80,9 @@ bool stepgen_stim_mixed_rates(uint32_t seconds);
  *  Leaves the engine in FAULT: reset before the next test. */
 bool stepgen_stim_underrun(uint32_t stall_ms);
 
+/** HV-16b: every axis at its maximum for 100 ms, then an undefined
+ *  instruction. The fault handler must stop STEP and disable the drives.
+ *  Never returns; reset afterwards. */
+bool stepgen_stim_cpu_fault(void);
+
 #endif /* STEPGEN_SELFTEST_H */
