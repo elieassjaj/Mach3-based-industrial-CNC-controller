@@ -2756,7 +2756,8 @@ additions, so its cost follows the number of pulses. That first version
 measured 22,037 cycles (51.2 %), and its cost with four 2-tick axes was higher
 still (about 80 %, estimated from an instruction count). The loop is now out of
 line, with no inner loop for widths 2 and 3: about 13 instructions per 2-tick
-pulse. Board figures for the second version: TBD (HV-60d, HV-60f).
+pulse. Board figures for the second version, as reported, no other load:
+19,498 cycles (HV-60d, 45.3 %) and 20,475 (HV-60f, four 2-tick axes, 47.6 %).
 
 *Correction (exact maximum).* `max_inc` is truncated while the host rounds to
 nearest, so commanding an axis at exactly its maximum was rejected whenever
