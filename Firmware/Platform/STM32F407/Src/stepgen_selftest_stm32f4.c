@@ -206,7 +206,7 @@ static void hv06_en_polarity(void)
  * stores their addresses into this volatile global, which the compiler
  * cannot fold away at any optimisation level, so they stay in any image
  * that carries the self-test (CNC_RUN_SELFTEST_AT_BOOT=1). */
-volatile uintptr_t g_stepgen_stim_keep[8];
+volatile uintptr_t g_stepgen_stim_keep[9];
 
 bool stepgen_selftest_run_all(void)
 {
@@ -219,6 +219,7 @@ bool stepgen_selftest_run_all(void)
     g_stepgen_stim_keep[5] = (uintptr_t)&stepgen_stim_dir_reversal_axis;
     g_stepgen_stim_keep[6] = (uintptr_t)&stepgen_stim_underrun;
     g_stepgen_stim_keep[7] = (uintptr_t)&stepgen_stim_cpu_fault;
+    g_stepgen_stim_keep[8] = (uintptr_t)&stepgen_stim_starve;
 
     /* First, before any test drives the pins: it reads the boot state. */
     hv06_en_polarity();
@@ -482,4 +483,9 @@ bool stepgen_stim_cpu_fault(void)
         return false;
     }
     __builtin_trap();               /* does not return */
+}
+
+bool stepgen_stim_starve(void)
+{
+    return run_at_max_100ms();      /* and simply stop feeding (ADR-010) */
 }

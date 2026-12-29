@@ -85,4 +85,9 @@ bool stepgen_stim_underrun(uint32_t stall_ms);
  *  Never returns; reset afterwards. */
 bool stepgen_stim_cpu_fault(void);
 
+/** HV-17: every axis at its maximum for 100 ms, then nothing more is fed.
+ *  Returns at once; STEP stops when the queue runs out, the drives stay
+ *  enabled. Reset before the next test. */
+bool stepgen_stim_starve(void);
+
 #endif /* STEPGEN_SELFTEST_H */

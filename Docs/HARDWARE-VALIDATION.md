@@ -652,6 +652,13 @@ link never de-energises a stepper and lets an axis drift or drop under
 load. Verify with a meter on PD15, and mechanically by confirming the
 axis still resists being turned by hand.
 
+*Repeatable form.* `call stepgen_stim_starve()` (self-test build, default
+profile): 100 ms at 1 MHz on all axes, then nothing is fed. Capture as HV-16.
+*Expected.* STEP runs about 116 ms (100 ms plus the 64 queued segments) and
+stops; `PD15` shows only the enabling edge; `g_state` stays RUNNING, `faults` 2
+(`SEGMENT_STARVED`), `g_underruns` 0; `pos_output` = `pos_planned` = the STEP
+count on the wire. Reset afterwards.
+
 ### HV-18 — E-STOP (**the one that matters**)
 
 The PE2 EXTI handler exists as of Phase 4 (M3), so this is now runnable.
