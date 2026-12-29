@@ -1035,6 +1035,57 @@ static void test_exact_axis_max_accepted(void)
     TDONE();
 }
 
+/* Wide pulses under changing rates: the widening pass computes each pulse's
+ * tick from the DDA phase, so every pulse must still be exactly width_ticks
+ * long and there must be exactly one per counted step, whatever the run
+ * boundaries and rates are. */
+static void test_wide_pulses_changing_rates(void)
+{
+    TCASE("wide pulses stay exact while rates change");
+    begin_profile(PROFILE_WIDE_SPREAD);
+
+    uint32_t lfsr = 0xACE1u;
+    uint32_t total = 0u;
+    for (uint32_t i = 0; i < 48u; i++) {
+        double hz[MOTION_AXIS_COUNT] = {0};
+        for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+            lfsr = (lfsr >> 1) ^ ((0u - (lfsr & 1u)) & 0xB400u);
+            const double f = (double)PROFILE_WIDE_SPREAD[a];
+            hz[a] = ((lfsr % 5u) == 0u) ? 0.0
+                  : ((lfsr % 5u) == 1u) ? f : f * (double)(lfsr % 997u) / 997.0;
+        }
+        const uint32_t d = 37u + (lfsr % 1500u);
+        submit(d, hz, i + 1u);
+        total += d;
+    }
+    double zero[MOTION_AXIS_COUNT] = {0};
+    submit(4u * STEPGEN_HALF_TICKS, zero, 49u);
+    CHECK(stepgen_start());
+    sim_port_run_ticks(total + 2u * STEPGEN_HALF_TICKS);
+
+    stepgen_status_t st;
+    stepgen_get_status(&st);
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        stepgen_axis_timing_t tm;
+        CHECK(stepgen_get_axis_timing(a, &tm));
+        const uint8_t m = (uint8_t)(1u << a);
+        uint32_t run = 0u, pulses = 0u, wrong = 0u;
+        for (uint32_t i = 0; i < g_sim_trace.n; i++) {
+            if (g_sim_trace.step[i] & m) {
+                run++;
+            } else if (run != 0u) {
+                pulses++;
+                if (run != tm.width_ticks) { wrong++; }
+                run = 0u;
+            }
+        }
+        CHECK_EQI(wrong, 0u);
+        CHECK(pulses > 0u);
+        CHECK_EQI(pulses, (uint32_t)st.pos_planned[a]);
+    }
+    TDONE();
+}
+
 static void test_dir_margins_all_profiles(void)
 {
     test_dir_margins_profile("DIR margins: all axes at the ceiling", PROFILE_ALL_CEIL);
@@ -1119,6 +1170,7 @@ int main(void)
     test_dir_margins_all_profiles();
     test_reversal_at_half_boundary();
     test_exact_axis_max_accepted();
+    test_wide_pulses_changing_rates();
     test_starvation();
     test_underrun_is_fatal();
     test_estop_and_recovery();

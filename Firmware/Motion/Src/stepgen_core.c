@@ -679,9 +679,12 @@ static void emit_run(stepgen_core_t *c, uint32_t abs0, uint32_t at,
  * half. The rate cap guarantees the low time after a pulse is at least as
  * long as the pulse, so two widened pulses never merge.
  *
- * Only runs when some axis is wide, and then only scans the wide axes.
+ * The words are not searched for the pulses: the DDA is linear, so the tick
+ * of every carry follows from the phase. Searching cost about 10,000 cycles
+ * per wide axis and half (HV-60d: 29,913 of 43,008 cycles).
  */
-static void widen_run(stepgen_core_t *c, uint32_t at, uint32_t n)
+static void widen_run(stepgen_core_t *c, uint32_t at, uint32_t n,
+                      const uint32_t eff[MOTION_AXIS_COUNT])
 {
     uint32_t *const buf = c->step_buf + at;
 
@@ -692,27 +695,52 @@ static void widen_run(stepgen_core_t *c, uint32_t at, uint32_t n)
         }
         stepgen_axis_t *const ax = &c->axis[a];
         const uint32_t bit = c->axis_cfg[a].step_bit;
-        uint32_t i = 0u;
 
-        while (ax->hi_left != 0u && i < n) {        /* carry-in */
-            buf[i] |= bit;
+        for (uint32_t j = 0u; ax->hi_left != 0u && j < n; j++) {  /* carry-in */
+            buf[j] |= bit;
             ax->hi_left--;
-            i++;
         }
-        while (i < n) {
-            if ((buf[i] & bit) == 0u) {
-                i++;
-                continue;
+
+        const uint32_t inc = eff[a];
+        if (inc == 0u) {
+            continue;
+        }
+        /* emit_run() has already advanced the accumulator over these n
+         * ticks. Tick i carries when the phase wraps on its (i+1)th add. */
+        const uint32_t phase0 = ax->phase - inc * n;
+        uint32_t i = ~phase0 / inc;             /* tick of the first carry */
+        if (i >= n) {
+            continue;
+        }
+        uint32_t p = phase0 + inc * (i + 1u);   /* phase right after it */
+
+        /* Carries are q or q + 1 ticks apart, with no further division. */
+        const uint32_t q    = UINT32_MAX / inc;
+        const uint32_t qinc = q * inc;
+
+        for (;;) {
+            uint32_t end = i + w;
+            if (end > n) {
+                ax->hi_left = end - n;          /* owed to the next fill */
+                end = n;
             }
-            uint32_t left = w - 1u;                 /* pulse starts at i */
-            uint32_t j = i + 1u;
-            while (left != 0u && j < n) {
+            for (uint32_t j = i + 1u; j < end; j++) {
                 buf[j] |= bit;
-                j++;
-                left--;
             }
-            ax->hi_left = left;                     /* >0 only at run end */
-            i = j;
+            if (q >= n) {
+                break;                          /* next one is past the run */
+            }
+            const uint32_t t = p + qinc;
+            if (t < p) {
+                i += q;
+                p = t;
+            } else {
+                i += q + 1u;
+                p = t + inc;
+            }
+            if (i >= n) {
+                break;
+            }
         }
     }
 }
@@ -790,7 +818,7 @@ void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
                 for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { eff[a] = 0u; }
                 emit_run(c, t0, start + done, rest, eff, phalf);
                 if (c->any_wide) {
-                    widen_run(c, start + done, rest);
+                    widen_run(c, start + done, rest, eff);
                 }
                 if (c->starved_now) {
                     c->starved_ticks += rest;
@@ -831,7 +859,7 @@ void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
 
         emit_run(c, t0, start + done, k, eff, phalf);
         if (c->any_wide) {
-            widen_run(c, start + done, k);
+            widen_run(c, start + done, k, eff);
         }
 
         c->seg_remaining -= k;
