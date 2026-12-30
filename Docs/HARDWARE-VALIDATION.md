@@ -1035,7 +1035,7 @@ keeps one session open and also reads a script from standard input. Run
 *Method.* `./c5p1.py info`
 
 *Pass.* An `INFO` packet comes back with `proto_version` 1, `axis_count` 5,
-`tick_hz` 4000000, and the MAC and IP matching `net_config.h`. This is the
+`tick_hz` 2000000, and the MAC and IP matching `net_config.h`. This is the
 first proof that a C5P1 packet survives a real Ethernet round trip — the
 host suite establishes the format, not the transport.
 
@@ -1360,11 +1360,11 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-06b PD15 stays disabled from reset | **PASS** (as reported) | `PD15` stayed HIGH in reset, boot, idle and `EMERGENCY_STOP`; never LOW | 2026-11-12 | Build `41c4888` (`CNC_EN_ACTIVE_HIGH=0` default; `PD15.PinState=GPIO_PIN_SET` in `.ioc` and `gpio.c`), reflashed. Not reported: instrument, capture, or the HV-06 self-test readout (`CNC_RUN_SELFTEST_AT_BOOT` defaults to 0, so the self-test does not run unless enabled). The 'no LOW at power-up' claim rests on the report, not on a stored capture. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | ESTOP-02 STEP cut in motion | **PASS** (as reported) | 120 automatic presses, 1/3/5 axes at 1 MHz and mixed: PE2↓ to `PD15` disabled ≤ 0.813 µs, no STEP rise after it, no line left high | 2026-12-30 | Proposed limits. Self-pressed via `PB8`, not the button. No Ethernet load |
 | ESTOP-03 STEP cut under Ethernet load | NOT RUN | — | — | Host-driven via `Tools/c5p1.py`; needs HV-30/HV-33 first |
-| HV-20 PHY reset pulse | NOT RUN | — | — | ADR-013; also test a warm MCU reset |
-| HV-21 Buffers in SRAM1 | **PASS (static)** | `0x20000438`, `0x200004D8`, `0x20000580` | 2026-09-17 | Confirmed in the linked map; re-confirm at runtime on target |
-| HV-22 ETH IRQ priority | NOT RUN | — | — | ADR-012; expect 5, 5, 2 |
-| HV-23 MAC address | NOT RUN | — | — | ADR-011; expect `02:00:05:10:00:01` |
-| HV-24 Static IP / no DHCP | NOT RUN | — | — | Guards the b409ba5 regression |
+| HV-20 PHY reset pulse | **PASS** (self-test) | Assert 25,265 cycles (≥ 25,200 = 150 µs) | 2026-12-30 (as reported) | **Not meaningful on the prototype**: the module does not bring out `nRST` |
+| HV-21 Buffers in SRAM1 | **PASS** (self-test) | No buffer outside SRAM1 (`measured` 0) | 2026-12-30 (as reported) | On target; earlier static check 2026-09-17 |
+| HV-22 ETH IRQ priority | **PASS** (self-test) | `0x050502`: ETH 5, ETH_WKUP 5, STEP DMA 2 | 2026-12-30 (as reported) | |
+| HV-23 MAC address | **PASS** (self-test) | `measured` `0x020005` (first three octets) | 2026-12-30 (as reported) | |
+| HV-24 Static IP / no DHCP | **PASS** (self-test) | Netif 192.168.5.10, no DHCP | 2026-12-30 (as reported) | `ping` from the PC not done yet |
 | HV-25 Link 100M full duplex | NOT RUN | — | — | Needs a cable; not part of the verdict |
 | HV-30 Device answers on the wire | NOT RUN | — | — | First real C5P1 round trip |
 | HV-31 Corrupt packets draw no reply | NOT RUN | — | — | |
@@ -1373,16 +1373,16 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-34 Backpressure under a burst | NOT RUN | — | — | |
 | HV-35 A lost block stops the machine | NOT RUN | — | — | |
 | HV-36 Timing unaffected by protocol traffic | NOT RUN | — | — | Protocol-layer counterpart to HV-15 |
-| HV-40 E-STOP interlock registered | NOT RUN | — | — | ADR-010 / ADR-015 decision 4 |
-| HV-41 EXTI / NVIC configuration | NOT RUN | — | — | ADR-004; expect 0, 1, 2 |
-| HV-42 Inputs idle at rest | NOT RUN | — | — | Expect `0x7FFF` |
-| HV-43 Input ISR cost | NOT RUN | — | — | Not an E-STOP latency figure |
+| HV-40 E-STOP interlock registered | **PASS** (self-test) | Gate registered | 2026-12-30 (as reported) | |
+| HV-41 EXTI / NVIC configuration | **PASS** (self-test) | `measured` 0 (no mismatch) | 2026-12-30 (as reported) | |
+| HV-42 Inputs idle at rest | **PASS** (self-test) | `0x7FFF` | 2026-12-30 (as reported) | No switches connected on the prototype |
+| HV-43 Input ISR cost | **PASS** (self-test) | 66 cycles (sanity limit 2,000) | 2026-12-30 (as reported) | Not an E-STOP latency figure |
 | HV-44 Chatter isolation | NOT RUN | — | — | Needs a real switch |
 | HV-45 Debounce windows measured | NOT RUN | — | — | **Replaces ADR-015's defaults** |
-| HV-50 Outputs safe at boot | NOT RUN | — | — | PINOUT: PB8 LOW at boot |
-| HV-51 Spindle PWM configuration | NOT RUN | — | — | ADR-016; expect 10000 Hz |
-| HV-52 E-STOP output kill registered | NOT RUN | — | — | ADR-016 decision 3 |
-| HV-53 Interlock holds at boot | NOT RUN | — | — | Safe half of the interlock |
+| HV-50 Outputs safe at boot | **PASS** (self-test) | Relay off, PWM stopped | 2026-12-30 (as reported) | Software readback, pin not probed |
+| HV-51 Spindle PWM configuration | **PASS** (self-test) | 10,000 Hz | 2026-12-30 (as reported) | Register readback; waveform is HV-54 |
+| HV-52 E-STOP output kill registered | **PASS** (self-test) | Kill registered | 2026-12-30 (as reported) | |
+| HV-53 Interlock holds at boot | **PASS** (self-test) | Requests accepted, neither applied | 2026-12-30 (as reported) | |
 | HV-54 Spindle waveform | NOT RUN | — | — | 100 % must have no notch |
 | HV-55 Outputs come on and drop | NOT RUN | — | — | Also confirms LED polarity |
 
