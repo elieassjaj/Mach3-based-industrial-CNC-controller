@@ -509,61 +509,93 @@ bool stepgen_stim_starve(void)
 /* ---------------------------------------------------------------------- */
 /* ESTOP-02 without a hand on the button                                   */
 /*                                                                         */
-/* A wire from PB6 to PE2 lets the board press its own E-STOP. PB6 is      */
-/* TIM4_CH1, open drain: the timer pulls it low in hardware at a random    */
-/* moment, so the edge is not tied to any point in the code, unlike a pin  */
-/* write. After each stop this releases PE2, clears the latch and starts   */
-/* motion again - bench use only, with the drivers disconnected.           */
+/* A wire from PB8 to PE2 lets the board press its own E-STOP. PB8 is the  */
+/* relay output (a bare test point on the prototype, nothing fitted) and   */
+/* also TIM4_CH3: for the length of this test it becomes open drain and    */
+/* the timer pulls it low in hardware at a random moment, so the edge is   */
+/* not tied to any point in the code, unlike a pin write. Its settings are */
+/* put back on return. After each stop this releases PE2, clears the latch */
+/* and starts motion again - bench use only, drivers disconnected.         */
 /* ---------------------------------------------------------------------- */
-#define PRESS_PIN          6u                    /* PB6, AF2 = TIM4_CH1   */
+#define PRESS_PIN          8u                    /* PB8, AF2 = TIM4_CH3   */
 #define PRESS_TIM_HZ       21000000u             /* 84 MHz APB1 timer / 4 */
-#define PRESS_OCM_SHIFT    4u                    /* CCMR1.OC1M            */
+#define PRESS_OCM_SHIFT    4u                    /* CCMR2.OC3M            */
 #define PRESS_MIN_TICKS    (PRESS_TIM_HZ / 1000u * 3u / 2u)    /* 1.5 ms  */
 #define PRESS_SPAN_TICKS   (PRESS_TIM_HZ / 1000u * 3u / 2u)    /* + 1.5   */
 
 volatile stepgen_estop_auto_t g_estop_auto;
 
+/* PB8 as the output layer left it. */
+static struct { uint32_t moder, otyper, pupdr, afr; } s_press_saved;
+
 static void press_release(void)
 {
     TIM4->CR1   = 0u;
-    TIM4->CCMR1 = 5u << PRESS_OCM_SHIFT;         /* force active: pin Hi-Z */
+    TIM4->CCMR2 = 5u << PRESS_OCM_SHIFT;         /* force active: pin Hi-Z */
 }
 
 static void press_init(void)
 {
+    const uint32_t two  = 3u << (2u * PRESS_PIN);
+    const uint32_t four = 0xFu << (4u * (PRESS_PIN - 8u));
+
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN;
     RCC->APB1ENR |= RCC_APB1ENR_TIM4EN;
     (void)RCC->APB1ENR;
+
+    s_press_saved.moder  = GPIOB->MODER  & two;
+    s_press_saved.otyper = GPIOB->OTYPER & (1u << PRESS_PIN);
+    s_press_saved.pupdr  = GPIOB->PUPDR  & two;
+    s_press_saved.afr    = GPIOB->AFR[1] & four;
 
     press_release();
     TIM4->PSC  = 3u;
     TIM4->ARR  = 0xFFFFu;
     TIM4->EGR  = TIM_EGR_UG;                     /* load the prescaler    */
-    TIM4->CCER = TIM_CCER_CC1E;
+    TIM4->CCER = TIM_CCER_CC3E;
 
     /* Timer first, pin second, so the pin is never seen low by accident.
      * The pull-up only matters if the board's PE2 pull-up is missing. */
     GPIOB->OTYPER |= 1u << PRESS_PIN;
-    GPIOB->PUPDR   = (GPIOB->PUPDR & ~(3u << (2u * PRESS_PIN)))
-                   | (1u << (2u * PRESS_PIN));
-    GPIOB->AFR[0]  = (GPIOB->AFR[0] & ~(0xFu << (4u * PRESS_PIN)))
-                   | (2u << (4u * PRESS_PIN));
-    GPIOB->MODER   = (GPIOB->MODER & ~(3u << (2u * PRESS_PIN)))
-                   | (2u << (2u * PRESS_PIN));
+    GPIOB->PUPDR   = (GPIOB->PUPDR & ~two) | (1u << (2u * PRESS_PIN));
+    GPIOB->AFR[1]  = (GPIOB->AFR[1] & ~four)
+                   | (2u << (4u * (PRESS_PIN - 8u)));
+    GPIOB->MODER   = (GPIOB->MODER & ~two) | (2u << (2u * PRESS_PIN));
 }
 
 static void press_deinit(void)
 {
+    const uint32_t two  = 3u << (2u * PRESS_PIN);
+    const uint32_t four = 0xFu << (4u * (PRESS_PIN - 8u));
+
     press_release();
-    GPIOB->MODER &= ~(3u << (2u * PRESS_PIN));   /* back to an input      */
+    /* Mode first: as an output it drives the relay-off level (LOW) again. */
+    GPIOB->MODER  = (GPIOB->MODER & ~two) | s_press_saved.moder;
+    GPIOB->OTYPER = (GPIOB->OTYPER & ~(1u << PRESS_PIN)) | s_press_saved.otyper;
+    GPIOB->PUPDR  = (GPIOB->PUPDR & ~two) | s_press_saved.pupdr;
+    GPIOB->AFR[1] = (GPIOB->AFR[1] & ~four) | s_press_saved.afr;
 }
 
 static void press_after(uint32_t timer_ticks)
 {
     TIM4->CNT   = 0u;
-    TIM4->CCR1  = timer_ticks;
-    TIM4->CCMR1 = 2u << PRESS_OCM_SHIFT;         /* low on compare match  */
+    TIM4->CCR3  = timer_ticks;
+    TIM4->CCMR2 = 2u << PRESS_OCM_SHIFT;         /* low on compare match  */
     TIM4->CR1   = TIM_CR1_OPM | TIM_CR1_CEN;
+}
+
+/* The main loop's job while this call has it stopped. */
+static bool wait_estop_released(void)
+{
+    const uint32_t limit = 500u * (STEPGEN_TIM_CLK_HZ / 1000u);
+    const uint32_t t0 = DWT->CYCCNT;
+    do {
+        safety_input_poll(HAL_GetTick());
+        if ((DWT->CYCCNT - t0) > limit) {
+            return false;
+        }
+    } while (!safety_estop_released());
+    return true;
 }
 
 /* One press: start, feed, wait for the stop, release, clear. */
@@ -601,13 +633,9 @@ static stepgen_estop_auto_err_t estop_trial(motion_segment_t seg,
     }
 
     press_release();
-    t0 = DWT->CYCCNT;
-    do {
-        safety_input_poll(HAL_GetTick());        /* the main loop's job   */
-        if ((DWT->CYCCNT - t0) > 500u * cycles_per_ms) {
-            return ESTOP_AUTO_NOT_RELEASED;
-        }
-    } while (!safety_estop_released());
+    if (!wait_estop_released()) {
+        return ESTOP_AUTO_NOT_RELEASED;
+    }
 
     spin_cycles(5u * cycles_per_ms);
     stepgen_get_status(&st);
@@ -625,6 +653,19 @@ bool stepgen_stim_estop_auto(uint32_t presses_per_case)
 
     memset((void *)&g_estop_auto, 0, sizeof(g_estop_auto));
     press_init();
+
+    /* With the wire fitted, PB8's relay-off level has been holding PE2 low,
+     * so the engine boots into EMERGENCY_STOP. Releasing the pin ends that. */
+    stepgen_status_t st;
+    if (!wait_estop_released()) {
+        g_estop_auto.error = ESTOP_AUTO_NOT_RELEASED;
+    } else {
+        stepgen_get_status(&st);
+        if (st.state == STEPGEN_STATE_EMERGENCY_STOP
+            && !stepgen_clear_emergency_stop()) {
+            g_estop_auto.error = ESTOP_AUTO_CLEAR_REFUSED;
+        }
+    }
 
     for (uint32_t k = 0; k < 4u && g_estop_auto.error == ESTOP_AUTO_OK; k++) {
         double hz[MOTION_AXIS_COUNT] = {0};

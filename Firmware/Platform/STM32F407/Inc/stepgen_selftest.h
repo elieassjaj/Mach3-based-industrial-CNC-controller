@@ -95,7 +95,7 @@ bool stepgen_stim_starve(void);
 typedef enum {
     ESTOP_AUTO_OK = 0,
     ESTOP_AUTO_NO_START,               /* engine not SAFE_IDLE or READY   */
-    ESTOP_AUTO_NO_PRESS,               /* PB6 not wired to PE2            */
+    ESTOP_AUTO_NO_PRESS,               /* PB8 not wired to PE2            */
     ESTOP_AUTO_BAD_STOP,               /* not E-STOP, or a fault/underrun */
     ESTOP_AUTO_CLEARED_WHILE_PRESSED,
     ESTOP_AUTO_NOT_RELEASED,           /* PE2 stayed low                  */
@@ -111,11 +111,12 @@ typedef struct {
 
 extern volatile stepgen_estop_auto_t g_estop_auto;
 
-/** ESTOP-02 with PB6 wired to PE2: for 1, 3 and 5 axes at maximum and for
- *  mixed rates, start motion, pull PB6 low at a random moment, release,
- *  clear and repeat. DRIVERS DISCONNECTED: it restarts motion after an
- *  E-STOP. Returns false and sets g_estop_auto.error at the first failure;
- *  ends in SAFE_IDLE when all pass. */
+/** ESTOP-02 with PB8 (relay output, nothing fitted) wired to PE2: for 1, 3
+ *  and 5 axes at maximum and for mixed rates, start motion, pull PB8 low at
+ *  a random moment, release, clear and repeat. DRIVERS DISCONNECTED: it
+ *  restarts motion after an E-STOP, including one already latched at entry.
+ *  Returns false and sets g_estop_auto.error at the first failure. PB8 is
+ *  restored on return, so a wire left fitted asserts E-STOP again. */
 bool stepgen_stim_estop_auto(uint32_t presses_per_case);
 
 #endif /* STEPGEN_SELFTEST_H */

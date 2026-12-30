@@ -822,20 +822,24 @@ presses meet the proposed limits; **ESTOP-02 is not complete** (3 of the 20 or
 more trials per stimulus, one stimulus of four).
 
 *ESTOP-02, automatic form* (self-test build). The board presses its own
-E-STOP: one wire from `PB6` to `PE2` (`PB6` is `TIM4_CH1`, open drain; the
-timer pulls it low in hardware 1.5 to 3 ms after motion starts, at a random
-moment). Same preconditions as above, **drivers disconnected: this restarts
-motion after an E-STOP.**
+E-STOP: one wire from the `RELAY` test point (`PB8`) to `PE2`. `PB8` is also
+`TIM4_CH3`; for the test it is open drain and the timer pulls it low in
+hardware 1.5 to 3 ms after motion starts, at a random moment, and it is put
+back as the relay output on return. Same preconditions as above, **nothing on
+the relay output, drivers disconnected: this restarts motion after an
+E-STOP.**
 
-1. Wire `PB6`-`PE2` with the board unpowered. Analyser: `D0` `PE2`, `D1`
+1. Wire `PB8`-`PE2` with the board unpowered. Analyser: `D0` `PE2`, `D1`
    `PD15`, `D2`..`D6` `PA8`..`PA12`; 16 MS/s, 15 s, no trigger.
-2. Reset, Resume, wait for boot, Suspend. Start the capture.
-3. `call stepgen_stim_estop_auto(30)`: 30 presses each for 1, 3 and 5 axes at
-   maximum and for mixed rates, about 8 s. Expect `true`, then
-   `p g_estop_auto`: `presses = 120`, `error = 0`. The engine ends in
-   `SAFE_IDLE`, so Resume is safe. A non-zero `error` is named by
-   `stepgen_estop_auto_err_t` (2: the wire is missing).
+2. Reset, Resume, wait for boot, Suspend. The relay-off level of `PB8` holds
+   `PE2` low, so the engine is in `EMERGENCY_STOP` (ERR LED on): expected.
+3. Start the capture, then `call stepgen_stim_estop_auto(30)`: 30 presses
+   each for 1, 3 and 5 axes at maximum and for mixed rates, about 8 s. Expect
+   `true`, then `p g_estop_auto`: `presses = 120`, `error = 0`. A non-zero
+   `error` is named by `stepgen_estop_auto_err_t` (2: the wire is missing).
 4. Export VCD and run `python Tools/analyze_estop.py estop.vcd`.
+5. Power off and remove the wire. With it left in, E-STOP stays asserted, and
+   switching the relay on would drive `PB8` high against the E-STOP button.
 
 Each press also checks that the latch cannot be cleared while `PE2` is low,
 that releasing it does not leave `EMERGENCY_STOP`, and that no fault bit or
