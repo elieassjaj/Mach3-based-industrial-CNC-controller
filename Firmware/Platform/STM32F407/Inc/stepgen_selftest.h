@@ -91,4 +91,31 @@ bool stepgen_stim_cpu_fault(void);
  *  the call makes a later Resume report an underrun. */
 bool stepgen_stim_starve(void);
 
+/** Why stepgen_stim_estop_auto() stopped early. */
+typedef enum {
+    ESTOP_AUTO_OK = 0,
+    ESTOP_AUTO_NO_START,               /* engine not SAFE_IDLE or READY   */
+    ESTOP_AUTO_NO_PRESS,               /* PB6 not wired to PE2            */
+    ESTOP_AUTO_BAD_STOP,               /* not E-STOP, or a fault/underrun */
+    ESTOP_AUTO_CLEARED_WHILE_PRESSED,
+    ESTOP_AUTO_NOT_RELEASED,           /* PE2 stayed low                  */
+    ESTOP_AUTO_LEFT_BY_ITSELF,         /* E-STOP dropped without a clear  */
+    ESTOP_AUTO_CLEAR_REFUSED
+} stepgen_estop_auto_err_t;
+
+typedef struct {
+    uint32_t presses;                  /* completed without an error      */
+    uint32_t error;                    /* stepgen_estop_auto_err_t        */
+    uint32_t test_case;                /* 0..3: 1, 3, 5 axes, mixed       */
+} stepgen_estop_auto_t;
+
+extern volatile stepgen_estop_auto_t g_estop_auto;
+
+/** ESTOP-02 with PB6 wired to PE2: for 1, 3 and 5 axes at maximum and for
+ *  mixed rates, start motion, pull PB6 low at a random moment, release,
+ *  clear and repeat. DRIVERS DISCONNECTED: it restarts motion after an
+ *  E-STOP. Returns false and sets g_estop_auto.error at the first failure;
+ *  ends in SAFE_IDLE when all pass. */
+bool stepgen_stim_estop_auto(uint32_t presses_per_case);
+
 #endif /* STEPGEN_SELFTEST_H */

@@ -821,6 +821,27 @@ to one of the presses (a call that starts motion does not return). The three
 presses meet the proposed limits; **ESTOP-02 is not complete** (3 of the 20 or
 more trials per stimulus, one stimulus of four).
 
+*ESTOP-02, automatic form* (self-test build). The board presses its own
+E-STOP: one wire from `PB6` to `PE2` (`PB6` is `TIM4_CH1`, open drain; the
+timer pulls it low in hardware 1.5 to 3 ms after motion starts, at a random
+moment). Same preconditions as above, **drivers disconnected: this restarts
+motion after an E-STOP.**
+
+1. Wire `PB6`-`PE2` with the board unpowered. Analyser: `D0` `PE2`, `D1`
+   `PD15`, `D2`..`D6` `PA8`..`PA12`; 16 MS/s, 15 s, no trigger.
+2. Reset, Resume, wait for boot, Suspend. Start the capture.
+3. `call stepgen_stim_estop_auto(30)`: 30 presses each for 1, 3 and 5 axes at
+   maximum and for mixed rates, about 8 s. Expect `true`, then
+   `p g_estop_auto`: `presses = 120`, `error = 0`. The engine ends in
+   `SAFE_IDLE`, so Resume is safe. A non-zero `error` is named by
+   `stepgen_estop_auto_err_t` (2: the wire is missing).
+4. Export VCD and run `python Tools/analyze_estop.py estop.vcd`.
+
+Each press also checks that the latch cannot be cleared while `PE2` is low,
+that releasing it does not leave `EMERGENCY_STOP`, and that no fault bit or
+underrun is recorded. Not covered: a real button or its wiring, and Ethernet
+load (ESTOP-03).
+
 ### ESTOP-03 — STEP cut under Ethernet load (outline)
 
 Needs HV-25, HV-30 and HV-33 passed first. Start 5-axis motion from the
