@@ -883,6 +883,18 @@ One DMA write to `BSRR` would raise all of them together, so the reading is
 coupling from the EN lead into neighbouring analyser leads (as in HV-13), not
 steps on the pins. **Not proved**: needs a capture with the EN lead kept apart.
 
+*ESTOP-02, fourth automatic run, result: PASS* (2026-12-30, as reported;
+EN and PE2 analyser leads moved away from the STEP leads; `presses` 120,
+`error` 0): 30 presses each for 1, 3 and 5 axes at 1 MHz and mixed rates.
+(a) 0.750 to 0.813 µs, spread of the worst case below one sample, (b) ≤
+0.750 µs, (c) ≤ 0.813 µs, shortest last pulse 0.062 µs, **(e) 0, (f) 0**. The
+rises of the previous capture are gone with the leads apart, which supports
+the lead-coupling reading (not a scope measurement). The two defects this test
+found have not recurred: 360 automatic presses without an error since the
+first fix, 240 without a line left high since the second. Judged against the
+proposed limits above, at 16 MS/s (62.5 ns). Not covered: the real button and
+its wiring, Ethernet load (ESTOP-03).
+
 ### ESTOP-03 — STEP cut under Ethernet load (outline)
 
 Needs HV-25, HV-30 and HV-33 passed first. Start 5-axis motion from the
@@ -1343,10 +1355,10 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-15 Ethernet isolation | NOT RUN | — | — | Phase 2 code now exists; needs the board |
 | HV-16 Underrun safety | **PARTIAL** (as reported) | Fault and shutdown after a 10 ms stall: EN off 63 ns after the last STEP edge; STEP replayed during the stall (architectural). HV-16b: fault handler stops STEP and EN (after debugger resume); fault-to-stop time not measured | 2026-12-29 | Owner decision on a hardware watchdog is open |
 | HV-17 Pause holds with EN live | **PASS** (as reported) | STEP stops after the queued segments (116,221 pulses, equal to `pos_output`), `faults` 2 (`SEGMENT_STARVED`), state RUNNING, `PD15` stays enabled | 2026-12-30 | No motor: holding torque not checked |
-| HV-18 E-STOP response | PARTIAL | EN cut only, at idle (see ESTOP-01) | 2026-11-11 | STEP-in-motion and loaded-link halves still open: ESTOP-02, ESTOP-03. **The one that matters** *ESTOP-02/03 are NOT RUN and must be run on the current configuration.* |
+| HV-18 E-STOP response | PARTIAL | Idle EN cut (ESTOP-01) and STEP cut in motion (ESTOP-02) | 2026-12-30 | Loaded-link half still open: ESTOP-03. **The one that matters** |
 | ESTOP-01 EN cut, latch, explicit clear | **PASS** | worst PE2↓→PD15 disable Δt₁ = **1.55 µs** over 10 trials (1.40 µs max of first 5, 1.55 µs max of last 5) | 2026-11-11 (as reported) | Bench, drivers/motors/relay absent, no motion. HEAD `97df451`, `CNC_EN_ACTIVE_HIGH=0`. Steps A–F all as expected. Not reported: per-trial values, scope photo, PE2 fall time. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | HV-06b PD15 stays disabled from reset | **PASS** (as reported) | `PD15` stayed HIGH in reset, boot, idle and `EMERGENCY_STOP`; never LOW | 2026-11-12 | Build `41c4888` (`CNC_EN_ACTIVE_HIGH=0` default; `PD15.PinState=GPIO_PIN_SET` in `.ioc` and `gpio.c`), reflashed. Not reported: instrument, capture, or the HV-06 self-test readout (`CNC_RUN_SELFTEST_AT_BOOT` defaults to 0, so the self-test does not run unless enabled). The 'no LOW at power-up' claim rests on the report, not on a stored capture. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
-| ESTOP-02 STEP cut in motion | **PARTIAL** (as reported) | 120 automatic presses: PE2↓ to `PD15` disabled ≤ 0.875 µs, no line left high; 12 rises ≤ 0.188 µs after the EN edge not yet explained | 2026-12-30 | (e) open. No Ethernet load |
+| ESTOP-02 STEP cut in motion | **PASS** (as reported) | 120 automatic presses, 1/3/5 axes at 1 MHz and mixed: PE2↓ to `PD15` disabled ≤ 0.813 µs, no STEP rise after it, no line left high | 2026-12-30 | Proposed limits. Self-pressed via `PB8`, not the button. No Ethernet load |
 | ESTOP-03 STEP cut under Ethernet load | NOT RUN | — | — | Host-driven via `Tools/c5p1.py`; needs HV-30/HV-33 first |
 | HV-20 PHY reset pulse | NOT RUN | — | — | ADR-013; also test a warm MCU reset |
 | HV-21 Buffers in SRAM1 | **PASS (static)** | `0x20000438`, `0x200004D8`, `0x20000580` | 2026-09-17 | Confirmed in the linked map; re-confirm at runtime on target |
