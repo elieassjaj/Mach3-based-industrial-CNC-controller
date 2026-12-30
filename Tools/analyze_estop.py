@@ -62,15 +62,17 @@ def measure(pe2_fall, disable, enable, steps):
         press = pe2_fall[j]
         p = {"t": off, "paired": True, "a": off - press,
              "b": None, "c": None, "d": None, "e": 0, "e_width": 0.0,
-             "axes": 0, "moved": [], "stuck": []}
+             "axes": 0, "moved": [], "stuck": [], "after": []}
         for axis, (rise, fall) in enumerate(steps):
             k = bisect.bisect_left(rise, off)
             n = bisect.bisect_left(rise, again)
             for r in rise[k:n]:
                 p["e"] += 1
                 m = bisect.bisect_right(fall, r)
-                if m < len(fall):
-                    p["e_width"] = max(p["e_width"], fall[m] - r)
+                width = fall[m] - r if m < len(fall) else None
+                if width is not None:
+                    p["e_width"] = max(p["e_width"], width)
+                p["after"].append((axis, r, r - off, width))
             if k == 0 or rise[k - 1] < press - MOVING_WINDOW:
                 continue
             last = rise[k - 1]
@@ -169,6 +171,15 @@ def main(argv=None):
         print("  (e) STEP rises after EN        : %d%s"
               % (after, " (widest %s)" % us(max(p.get("e_width", 0.0)
                                                for p in g)) if after else ""))
+        # One line per rise, with what EN and the other STEP lines did, so a
+        # real pulse can be told from a spike picked up by the analyser lead.
+        for p in g:
+            if not p["paired"]:
+                continue
+            for axis, when, late, high in p["after"]:
+                print("      %s at %.9f s: %s after EN, high %s (PE2 +%s)"
+                      % (step_names[axis], when, us(late), us(high),
+                         us(p["a"] + late)))
         stuck = [s for p in moving for s in p["stuck"]]
         print("  (f) STEP left high after EN    : %d" % len(stuck))
         for axis, when, high in stuck:
