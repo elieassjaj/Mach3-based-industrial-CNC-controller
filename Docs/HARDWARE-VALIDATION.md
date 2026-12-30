@@ -657,7 +657,15 @@ profile): 100 ms at 1 MHz on all axes, then nothing is fed. Capture as HV-16.
 *Expected.* STEP runs about 116 ms (100 ms plus the 64 queued segments) and
 stops; `PD15` shows only the enabling edge; `g_state` stays RUNNING, `faults` 2
 (`SEGMENT_STARVED`), `g_underruns` 0; `pos_output` = `pos_planned` = the STEP
-count on the wire. Reset afterwards.
+count on the wire. The call returns after the queue has run dry. Do not Resume
+before the capture has ended: the core is halted then, only idle words replay,
+and a Resume would report an underrun and disable the drives. Reset afterwards.
+
+*HV-17, first attempt* (2026-12-30, as reported; `2fe398e`): **not a valid
+run.** The function returned with motion still in the ring, the debugger held
+the core and the DMA replayed STEP for 2.78 s until Resume, which raised the
+underrun (`faults` 1, state FAULT, `PD15` disabled with the last edge). The
+procedure was wrong, not the engine; the stimulus now waits before returning.
 
 ### HV-18 — E-STOP (**the one that matters**)
 

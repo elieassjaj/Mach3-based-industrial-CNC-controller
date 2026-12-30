@@ -487,5 +487,13 @@ bool stepgen_stim_cpu_fault(void)
 
 bool stepgen_stim_starve(void)
 {
-    return run_at_max_100ms();      /* and simply stop feeding (ADR-010) */
+    if (!run_at_max_100ms()) {
+        return false;
+    }
+    /* Stop feeding (ADR-010), but do not return yet: the debugger halts the
+     * core when the call returns, and with motion still in the ring the DMA
+     * would replay it and turn the run into an underrun. The queue holds
+     * about 16 ms; after this wait the ring carries idle words only. */
+    spin_cycles(200u * (STEPGEN_TIM_CLK_HZ / 1000u));
+    return true;
 }
