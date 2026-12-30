@@ -849,10 +849,11 @@ load (ESTOP-03).
 *ESTOP-02, first automatic run* (2026-12-30, as reported; `d8f3965`):
 `stepgen_stim_estop_auto(30)` returned `false` with `presses` 28, `error` 3
 (`BAD_STOP`), case 0 (one axis): the 29th press did not leave a clean
-`EMERGENCY_STOP`. The state, fault and underrun values were not read, so which
-of those failed is not known. Review found that the stop could be undone or
+`EMERGENCY_STOP`. Read afterwards, before reflashing: `faults` 2
+(`SEGMENT_STARVED`), `g_underruns` 0. Review found that the stop could be undone or
 dirtied by the code it interrupted (`Docs/FIRMWARE-ARCHITECTURE.md`, E-STOP
-state); reproduced on the host and fixed, **not yet confirmed on the board**.
+state), including a cut-through refill raising exactly that bit from the flushed
+queue; reproduced on the host and fixed, **re-run on the board still open**.
 The three manual presses above were taken on the engine with that defect.
 
 ### ESTOP-03 — STEP cut under Ethernet load (outline)
