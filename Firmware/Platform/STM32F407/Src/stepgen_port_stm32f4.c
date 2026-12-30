@@ -215,14 +215,25 @@ void stepgen_port_halt_hold(void)
 
 void stepgen_port_emergency_stop(void)
 {
-    /* Register writes only, no loops, no calls that can block. Stopping
-     * the timer first guarantees no further DMA request can raise a STEP
-     * line after the pins have been forced low. */
+    const uint32_t step_low = ((uint32_t)STEP_PINS_MASK_GPIOA) << 16;
+
+    /* Register writes and one bounded wait, no calls that can block. */
     STEPGEN_TIM->CR1 &= ~(uint32_t)TIM_CR1_CEN;
     STEPGEN_TIM->DIER = 0;
-    STEPGEN_GPIO_STEP->BSRR = ((uint32_t)STEP_PINS_MASK_GPIOA) << 16;
-    STEPGEN_GPIO_EN->BSRR   = en_bsrr(false);        /* drives disabled */
+    STEPGEN_GPIO_STEP->BSRR = step_low;              /* before all else  */
+    STEPGEN_GPIO_EN->BSRR   = en_bsrr(false);        /* drives disabled  */
     STEPGEN_DMA_STREAM->CR &= ~(uint32_t)STEPGEN_DMA_STOP_BITS;
+
+    /* A transfer the DMA had already accepted still completes, and can land
+     * after the write above, leaving a STEP line high with the timebase
+     * stopped. EN reads 0 once it has: force the lines low again. The bound
+     * is far above one transfer and only there so this can never hang. */
+    for (uint32_t n = 0u; n < 64u; n++) {
+        if ((STEPGEN_DMA_STREAM->CR & DMA_SxCR_EN) == 0u) {
+            break;
+        }
+    }
+    STEPGEN_GPIO_STEP->BSRR = step_low;
     s_enabled = false;
 }
 

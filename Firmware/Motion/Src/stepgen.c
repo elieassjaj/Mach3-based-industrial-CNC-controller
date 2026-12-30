@@ -187,6 +187,7 @@ void stepgen_on_boundary(uint32_t phalf)
      * a starved or bad command stream, so it leaves no fault behind. */
     if (estop_landed(seen)) {
         g_core.faults = faults_before;
+        return;                          /* its time is not a refill time */
     }
 
     const uint32_t dt = stepgen_port_cycle_count() - t0;

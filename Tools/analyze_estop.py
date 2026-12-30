@@ -17,6 +17,8 @@ group, worst case over its presses:
     (c) PE2 falling edge -> last STEP falling edge
     (d) shortest last STEP pulse
     (e) STEP rising edges after (a), before the drives are enabled again
+    (f) STEP lines left high (no falling edge within 2 us of (a)), each
+        named with its time and how long it stayed high
 
 Negative (b) or (c) means the last edge came before the press.
 """
@@ -30,6 +32,7 @@ LIMIT_A = 2e-6          # proposed pass limits, Docs/HARDWARE-VALIDATION.md
 LIMIT_SPREAD = 0.5e-6
 MOVING_WINDOW = 20e-6   # a STEP rise this close before PE2 means "moving"
 FILTER = 200e-9         # PE2 / PD15 excursions shorter than this are noise
+STUCK_AFTER = 2e-6      # STEP still high this long after EN is cut
 
 
 def clean(rise, fall):
@@ -59,8 +62,8 @@ def measure(pe2_fall, disable, enable, steps):
         press = pe2_fall[j]
         p = {"t": off, "paired": True, "a": off - press,
              "b": None, "c": None, "d": None, "e": 0, "e_width": 0.0,
-             "axes": 0}
-        for rise, fall in steps:
+             "axes": 0, "moved": [], "stuck": []}
+        for axis, (rise, fall) in enumerate(steps):
             k = bisect.bisect_left(rise, off)
             n = bisect.bisect_left(rise, again)
             for r in rise[k:n]:
@@ -72,10 +75,14 @@ def measure(pe2_fall, disable, enable, steps):
                 continue
             last = rise[k - 1]
             p["axes"] += 1
+            p["moved"].append(axis)
             b = last - press
             p["b"] = b if p["b"] is None else max(p["b"], b)
             m = bisect.bisect_right(fall, last)
-            if m < len(fall):
+            if m >= len(fall) or fall[m] - off > STUCK_AFTER:
+                high = fall[m] - last if m < len(fall) else None
+                p["stuck"].append((axis, last, high))
+            else:
                 c = fall[m] - press
                 p["c"] = c if p["c"] is None else max(p["c"], c)
                 w = fall[m] - last
@@ -121,7 +128,8 @@ def main(argv=None):
     en_rise, en_fall = clean(*channel(args.en))
     disable, enable = ((en_fall, en_rise) if args.en_active_high
                        else (en_rise, en_fall))
-    steps = [channel(n) for n in args.step.split(",")]
+    step_names = args.step.split(",")
+    steps = [channel(n) for n in step_names]
 
     presses = measure(pe2_fall, disable, enable, steps)
     if not presses:
@@ -146,9 +154,10 @@ def main(argv=None):
         a = [p["a"] for p in moving]
         width = [p["d"] for p in moving if p["d"] is not None]
         after = sum(p["e"] for p in g if p["paired"])
-        counts = sorted(set(p["axes"] for p in moving))
-        print("  axes moving                    : %s"
-              % ", ".join(str(c) for c in counts))
+        print("  STEP channels moving (presses) : %s" % ", ".join(
+            "%s %d" % (name, sum(1 for p in moving if i in p["moved"]))
+            for i, name in enumerate(step_names)
+            if any(i in p["moved"] for p in moving)))
         print("  (a) PE2 -> EN disabled min/max : %s / %s"
               % (us(min(a)), us(max(a))))
         for key, label in (("b", "(b) PE2 -> last STEP rise  max"),
@@ -160,8 +169,15 @@ def main(argv=None):
         print("  (e) STEP rises after EN        : %d%s"
               % (after, " (widest %s)" % us(max(p.get("e_width", 0.0)
                                                for p in g)) if after else ""))
+        stuck = [s for p in moving for s in p["stuck"]]
+        print("  (f) STEP left high after EN    : %d" % len(stuck))
+        for axis, when, high in stuck:
+            print("      %s rose at %.9f s, high for %s"
+                  % (step_names[axis], when,
+                     us(high) if high is not None else "the rest of the file"))
         worst.append(max(a))
-        ok = ok and max(a) <= LIMIT_A and after == 0 and lone == 0
+        ok = (ok and max(a) <= LIMIT_A and after == 0 and lone == 0
+              and not stuck)
 
     spread = max(worst) - min(worst) if worst else 0.0
     print()
@@ -169,7 +185,7 @@ def main(argv=None):
     print("worst (a)                     : %s" % us(max(worst) if worst else None))
     print("spread of worst (a)           : %s" % us(spread))
     ok = ok and bool(worst) and spread <= LIMIT_SPREAD
-    print("limits (a) <= 2 us, spread <= 0.5 us, (e) = 0 : %s"
+    print("limits (a) <= 2 us, spread <= 0.5 us, (e) = 0, (f) = 0 : %s"
           % ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

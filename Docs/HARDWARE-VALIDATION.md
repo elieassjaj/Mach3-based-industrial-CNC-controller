@@ -856,6 +856,18 @@ state), including a cut-through refill raising exactly that bit from the flushed
 queue; reproduced on the host and fixed, **re-run on the board still open**.
 The three manual presses above were taken on the engine with that defect.
 
+*ESTOP-02, second automatic run* (2026-12-30, as reported; `131015a`):
+`true`, `presses` 120, `error` 0. The capture holds 77 of the presses (it was
+started late: none of the 1-axis case, 17 of 30 with 3 axes, then 30 and 30):
+(a) 0.688 to 0.813 µs, (e) 0. **One press left a STEP line high for about
+54 ms**, until the next start (`(c)` = 54,245.625 µs; the script of that build
+still printed PASS, and did not name the line). Read from the code: a DMA
+transfer accepted before `stepgen_port_emergency_stop()` disabled the stream
+can land after its STEP-low write. Fixed by waiting for the stream to stop and
+writing low again, as `stop_ring()` already does; the script now reports such a
+line and fails. **Not yet confirmed on the board**; HV-05 has to be read again,
+because the stop path got longer (51 cycles before, budget 84).
+
 ### ESTOP-03 — STEP cut under Ethernet load (outline)
 
 Needs HV-25, HV-30 and HV-33 passed first. Start 5-axis motion from the
