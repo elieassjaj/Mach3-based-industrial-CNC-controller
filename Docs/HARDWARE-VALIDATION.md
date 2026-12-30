@@ -804,6 +804,23 @@ these are proposals, to be confirmed or replaced):*
 *Limits.* No Ethernet load. The debugger-called stimulus occupies the main
 loop, so it does not exercise lwIP. The link-loaded half is ESTOP-03.
 
+*ESTOP-02, first round* (2026-12-30, as reported; `ed6c484`,
+`stepgen_stim_max_rate(5, 30)`, three presses; times read from PulseView
+screenshots, about one sample; 16 MS/s for presses 1 and 2, 24 MS/s for 3, not
+the 100 MS/s asked for):
+
+| Press | (a) PE2↓ to `PD15` disabled | last STEP edge after PE2↓ | last pulse | (e) rises after (a) |
+|---|---|---|---|---|
+| 1 | 0.69 µs | 0.56 µs | full | 0 |
+| 2 | 0.75 µs | 0.73 µs | **cut to about 60 ns** | 0 |
+| 3 | 0.71 µs | 0.30 µs | full | 0 |
+
+All five axes stop together. One readout was sent: `EMERGENCY_STOP`, `faults`
+0, `g_underruns` 0, after a `call` that returned `false`, so it cannot be tied
+to one of the presses (a call that starts motion does not return). The three
+presses meet the proposed limits; **ESTOP-02 is not complete** (3 of the 20 or
+more trials per stimulus, one stimulus of four).
+
 ### ESTOP-03 — STEP cut under Ethernet load (outline)
 
 Needs HV-25, HV-30 and HV-33 passed first. Start 5-axis motion from the
@@ -1267,7 +1284,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-18 E-STOP response | PARTIAL | EN cut only, at idle (see ESTOP-01) | 2026-11-11 | STEP-in-motion and loaded-link halves still open: ESTOP-02, ESTOP-03. **The one that matters** *ESTOP-02/03 are NOT RUN and must be run on the current configuration.* |
 | ESTOP-01 EN cut, latch, explicit clear | **PASS** | worst PE2↓→PD15 disable Δt₁ = **1.55 µs** over 10 trials (1.40 µs max of first 5, 1.55 µs max of last 5) | 2026-11-11 (as reported) | Bench, drivers/motors/relay absent, no motion. HEAD `97df451`, `CNC_EN_ACTIVE_HIGH=0`. Steps A–F all as expected. Not reported: per-trial values, scope photo, PE2 fall time. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | HV-06b PD15 stays disabled from reset | **PASS** (as reported) | `PD15` stayed HIGH in reset, boot, idle and `EMERGENCY_STOP`; never LOW | 2026-11-12 | Build `41c4888` (`CNC_EN_ACTIVE_HIGH=0` default; `PD15.PinState=GPIO_PIN_SET` in `.ioc` and `gpio.c`), reflashed. Not reported: instrument, capture, or the HV-06 self-test readout (`CNC_RUN_SELFTEST_AT_BOOT` defaults to 0, so the self-test does not run unless enabled). The 'no LOW at power-up' claim rests on the report, not on a stored capture. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
-| ESTOP-02 STEP cut in motion | NOT RUN | — | — | Debugger-driven stimulus, no Ethernet load |
+| ESTOP-02 STEP cut in motion | **PARTIAL** (as reported) | 3 presses, 5 axes at 1 MHz: PE2↓ to `PD15` disabled 0.69 to 0.75 µs, no STEP rise after it; one last pulse cut to about 60 ns | 2026-12-30 | Trial count and other stimuli open |
 | ESTOP-03 STEP cut under Ethernet load | NOT RUN | — | — | Host-driven via `Tools/c5p1.py`; needs HV-30/HV-33 first |
 | HV-20 PHY reset pulse | NOT RUN | — | — | ADR-013; also test a warm MCU reset |
 | HV-21 Buffers in SRAM1 | **PASS (static)** | `0x20000438`, `0x200004D8`, `0x20000580` | 2026-09-17 | Confirmed in the linked map; re-confirm at runtime on target |
