@@ -52,6 +52,14 @@ static volatile stepgen_state_t g_state = STEPGEN_STATE_UNINIT;
  * into an unrelated module is not one. */
 static stepgen_estop_gate_t g_estop_gate;
 
+/* Bumped by every emergency stop. The E-STOP interrupt has the highest
+ * priority, so it can land in the middle of anything below, and the
+ * interrupted code then carries on: it could restart the timer, re-enable the
+ * drives, overwrite the latched state or keep filling from a segment the stop
+ * had just discarded. So each operation reads this on entry and, if it moved,
+ * applies the stop again after its own last write. */
+static volatile uint32_t g_estop_count;
+
 /* Underrun detection: set by the fill, cleared when the DMA enters a half. */
 static volatile uint8_t  g_half_ready[2];
 static volatile uint32_t g_underruns;
@@ -82,6 +90,19 @@ _Static_assert(STEPGEN_TICK_HZ == 2u * MOTION_STEP_RATE_MAX_HZ,
 /* ADR-010 fault handling                                                  */
 /* ---------------------------------------------------------------------- */
 
+/** True if an emergency stop arrived since @p seen was read, in which case it
+ *  has been applied again on top of whatever was written after it. */
+static bool estop_landed(uint32_t seen)
+{
+    if (g_estop_count == seen) {
+        return false;
+    }
+    stepgen_port_emergency_stop();
+    g_state = STEPGEN_STATE_EMERGENCY_STOP;
+    stepgen_core_abort(&g_core, 0u);
+    return true;
+}
+
 /**
  * Enter FAULT. Integrity faults deassert the drives; a merely paused or
  * empty command stream holds position with the drives still energised, so
@@ -89,6 +110,7 @@ _Static_assert(STEPGEN_TICK_HZ == 2u * MOTION_STEP_RATE_MAX_HZ,
  */
 static void enter_fault(uint32_t bits)
 {
+    const uint32_t seen = g_estop_count;
     if ((bits & STEPGEN_FAULTS_INTEGRITY) != 0u) {
         stepgen_port_emergency_stop();       /* stops DMA and drops EN */
     } else {
@@ -98,10 +120,16 @@ static void enter_fault(uint32_t bits)
     if (g_state != STEPGEN_STATE_EMERGENCY_STOP) {
         g_state = STEPGEN_STATE_FAULT;
     }
+    (void)estop_landed(seen);
 }
 
 void stepgen_on_overrun(void)
 {
+    /* The E-STOP stops the ring itself; disabling the stream raises its
+     * transfer-complete flag, which can look like a missed boundary. */
+    if (g_state == STEPGEN_STATE_EMERGENCY_STOP) {
+        return;
+    }
     g_underruns++;
     enter_fault(STEPGEN_FAULT_BUFFER_UNDERRUN);
 }
@@ -125,6 +153,13 @@ void stepgen_on_overrun(void)
 void stepgen_on_boundary(uint32_t phalf)
 {
     const uint32_t t0 = stepgen_port_cycle_count();
+    const uint32_t seen = g_estop_count;
+
+    /* A boundary that was already pending when the stop arrived. */
+    if (g_state == STEPGEN_STATE_EMERGENCY_STOP) {
+        return;
+    }
+    const uint32_t faults_before = g_core.faults;
 
     /* The half now playing is the logical successor of the one just done. */
     const uint32_t playing_logical = g_core.play_half_index + 1u;
@@ -147,6 +182,12 @@ void stepgen_on_boundary(uint32_t phalf)
     stepgen_core_fill_half(&g_core, phalf, playing_logical + 1u);
     g_half_ready[phalf] = 1u;
     g_next_logical      = playing_logical + 2u;
+
+    /* A refill cut through by the stop finds its queue flushed: that is not
+     * a starved or bad command stream, so it leaves no fault behind. */
+    if (estop_landed(seen)) {
+        g_core.faults = faults_before;
+    }
 
     const uint32_t dt = stepgen_port_cycle_count() - t0;
     if (dt > g_fill_cycles_max) {
@@ -249,26 +290,29 @@ bool stepgen_get_axis_timing(uint32_t axis, stepgen_axis_timing_t *out)
 
 bool stepgen_enable_drives(void)
 {
+    const uint32_t seen = g_estop_count;
     if (g_state != STEPGEN_STATE_SAFE_IDLE) {
         return false;
     }
     stepgen_port_set_enable(true);
     g_state = STEPGEN_STATE_READY;
-    return true;
+    return !estop_landed(seen);
 }
 
 bool stepgen_disable_drives(void)
 {
+    const uint32_t seen = g_estop_count;
     if (g_state != STEPGEN_STATE_READY) {
         return false;                    /* not while the timebase runs */
     }
     stepgen_port_set_enable(false);
     g_state = STEPGEN_STATE_SAFE_IDLE;
-    return true;
+    return !estop_landed(seen);
 }
 
 bool stepgen_start(void)
 {
+    const uint32_t seen = g_estop_count;
     if (g_state != STEPGEN_STATE_READY) {
         return false;
     }
@@ -293,29 +337,36 @@ bool stepgen_start(void)
     g_half_ready[0]        = 1u;
     g_half_ready[1]        = 1u;
 
+    if (estop_landed(seen)) {
+        return false;                    /* never start the timer after it */
+    }
     g_state = STEPGEN_STATE_RUNNING;
     stepgen_port_start();
-    return true;
+    return !estop_landed(seen);
 }
 
 void stepgen_stop(void)
 {
+    const uint32_t seen = g_estop_count;
     stepgen_port_stop();
     stepgen_core_abort(&g_core, 0u);
     if (g_state == STEPGEN_STATE_RUNNING) {
         g_state = STEPGEN_STATE_READY;
     }
+    (void)estop_landed(seen);
 }
 
 void stepgen_emergency_stop(void)
 {
     stepgen_port_emergency_stop();          /* register writes only */
     g_state = STEPGEN_STATE_EMERGENCY_STOP; /* latching, set before abort */
+    g_estop_count++;
     stepgen_core_abort(&g_core, 0u);
 }
 
 bool stepgen_clear_fault(void)
 {
+    const uint32_t seen = g_estop_count;
     /* ADR-010: EMERGENCY_STOP is structurally distinct so a generic
      * fault-clear can never clear it. */
     if (g_state != STEPGEN_STATE_FAULT) {
@@ -330,7 +381,7 @@ bool stepgen_clear_fault(void)
     g_half_ready[1] = 1u;
     stepgen_port_set_enable(false);
     g_state = STEPGEN_STATE_SAFE_IDLE;
-    return true;
+    return !estop_landed(seen);
 }
 
 void stepgen_set_estop_gate(stepgen_estop_gate_t gate)
@@ -345,6 +396,7 @@ bool stepgen_has_estop_gate(void)
 
 bool stepgen_clear_emergency_stop(void)
 {
+    const uint32_t seen = g_estop_count;
     if (g_state != STEPGEN_STATE_EMERGENCY_STOP) {
         return false;
     }
@@ -354,18 +406,21 @@ bool stepgen_clear_emergency_stop(void)
         return false;
     }
     g_state = STEPGEN_STATE_FAULT;      /* demote, then the normal clear */
-    return stepgen_clear_fault();
+    const bool cleared = stepgen_clear_fault();
+    return !estop_landed(seen) && cleared;
 }
 
 bool stepgen_submit_segment(const motion_segment_t *seg)
 {
+    const uint32_t seen = g_estop_count;
     if (!stepgen_core_segment_ok(&g_core, seg)) {
         return false;                    /* includes the per-axis maximum */
     }
     if (g_state != STEPGEN_STATE_READY && g_state != STEPGEN_STATE_RUNNING) {
         return false;
     }
-    return msq_push(&g_queue, seg);
+    const bool pushed = msq_push(&g_queue, seg);
+    return !estop_landed(seen) && pushed;   /* flushes a late push */
 }
 
 uint32_t stepgen_queue_free(void) { return msq_free(&g_queue); }

@@ -60,7 +60,7 @@ IO_HOST_SRC := $(IO_SRC) Platform/Host/Src/io_port_sim.c
 HOST_HDRS := $(wildcard Core/Inc/*.h Motion/Inc/*.h Net/Inc/*.h Safety/Inc/*.h \
                         IO/Inc/*.h Platform/Host/Src/*.h Tests/*.h)
 
-.PHONY: all test test-arm test-2mhz test-motion test-net test-proto test-safety test-io bench arm clean
+.PHONY: all test test-arm test-2mhz test-preempt test-motion test-net test-proto test-safety test-io bench arm clean
 
 all: test bench arm
 
@@ -69,6 +69,11 @@ $(BUILD):
 
 $(BUILD)/test_stepgen: $(HOST_SRC) Tests/test_stepgen.c $(HOST_HDRS) | $(BUILD)
 	$(HOST_CC) $(HOST_FLAGS) $(filter-out %.h,$^) -o $@
+
+# The E-STOP interrupt can land anywhere; -finstrument-functions gives the
+# test a place to fire it at every function entry and exit.
+$(BUILD)/test_estop_preempt: $(HOST_SRC) Tests/test_estop_preempt.c $(HOST_HDRS) | $(BUILD)
+	$(HOST_CC) $(HOST_FLAGS) -O0 -finstrument-functions $(filter-out %.h,$^) -o $@
 
 # net_link.c alone - the link observer has no motion dependency, and
 # keeping this target narrow means a break there cannot hide behind the
@@ -92,7 +97,7 @@ $(BUILD)/test_io: $(IO_HOST_SRC) $(SAFETY_HOST_SRC) $(HOST_SRC) \
                   Tests/test_io.c $(HOST_HDRS) | $(BUILD)
 	$(HOST_CC) $(HOST_FLAGS) $(SAFETY_INC) $(IO_INC) $(filter-out %.h,$^) -o $@
 
-test: test-motion test-safety test-io test-net test-proto
+test: test-motion test-safety test-io test-net test-proto test-preempt
 
 # The same host suite rebuilt at the original 2 MHz per-axis ceiling (4 MHz
 # tick), in its own build directory so it never clobbers or reuses the
@@ -103,6 +108,9 @@ test: test-motion test-safety test-io test-net test-proto
 # is the 1 MHz one.)
 test-2mhz:
 	$(MAKE) BUILD=build_2mhz HOST_EXTRA=-DMOTION_STEP_RATE_MAX_HZ=2000000u test
+
+test-preempt: $(BUILD)/test_estop_preempt
+	@./$(BUILD)/test_estop_preempt
 
 test-motion: $(BUILD)/test_stepgen
 	@./$(BUILD)/test_stepgen

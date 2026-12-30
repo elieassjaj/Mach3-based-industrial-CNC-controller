@@ -846,6 +846,15 @@ that releasing it does not leave `EMERGENCY_STOP`, and that no fault bit or
 underrun is recorded. Not covered: a real button or its wiring, and Ethernet
 load (ESTOP-03).
 
+*ESTOP-02, first automatic run* (2026-12-30, as reported; `d8f3965`):
+`stepgen_stim_estop_auto(30)` returned `false` with `presses` 28, `error` 3
+(`BAD_STOP`), case 0 (one axis): the 29th press did not leave a clean
+`EMERGENCY_STOP`. The state, fault and underrun values were not read, so which
+of those failed is not known. Review found that the stop could be undone or
+dirtied by the code it interrupted (`Docs/FIRMWARE-ARCHITECTURE.md`, E-STOP
+state); reproduced on the host and fixed, **not yet confirmed on the board**.
+The three manual presses above were taken on the engine with that defect.
+
 ### ESTOP-03 — STEP cut under Ethernet load (outline)
 
 Needs HV-25, HV-30 and HV-33 passed first. Start 5-axis motion from the

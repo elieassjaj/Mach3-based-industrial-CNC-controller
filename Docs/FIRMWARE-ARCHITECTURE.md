@@ -1738,6 +1738,8 @@ EMERGENCY_STOP → SAFE_IDLE (only via an explicit clear/reset action, AND the p
 
 `EMERGENCY_STOP` is a distinct state from `FAULT`, not a special case of it, because Section 8 requires E-STOP to be serviced independently of everything else in the system (it already is, at the hardware/NVIC level — `EXTI2_IRQn` priority 0, ADR-004) and because conflating it with general faults would let a generic fault-clear path accidentally clear an E-STOP condition.
 
+**The stop must also survive what it interrupts.** `EXTI2_IRQn` can land between any two instructions of the ring refill or of a main-loop call, and that code then carries on: without a guard it could restart the timer, re-enable the drives, overwrite the latched state, raise a starvation or underrun fault from the flushed queue, or leave a segment queued. `stepgen_emergency_stop()` therefore counts itself, and every lower-priority operation that changes state re-applies the stop after its own last write if the count moved. The E-STOP handler itself takes no lock and waits for nothing. `Firmware/Tests/test_estop_preempt.c` (in `make test`) fires the stop at every function entry and exit of each operation; it covers those points, not every instruction.
+
 **Specific behaviors fixed by this ADR (items marked ✅ were confirmed by the project owner; this ADR is no longer open on those points):**
 
 - ✅ **Fault recovery policy — always explicit, never automatic.** No `FAULT` or `EMERGENCY_STOP` condition clears itself. Every recovery — including communication resuming after a `COMM_TIMEOUT`, or the motion buffer refilling after an underflow — requires an explicit clear/reset action. This was the conservative default proposed and is now the confirmed policy, not merely a placeholder.
