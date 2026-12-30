@@ -876,6 +876,13 @@ presses captured, 30 each for 1, 3 and 5 axes at 1 MHz and mixed rates):
 Whether they are pulses on the pins or analyser-lead cross-talk (HV-13) is not
 established. HV-05 on this build: 70 cycles, budget 84.
 
+*The 12 rises, listed* (same capture, script at `c2d4a87`): every one starts
+0 or 62 ns after the EN edge. In the 3- and 5-axis cases, where all moving axes
+run at one rate and phase, only some of them show it (D2+D4; D2+D4+D5 twice).
+One DMA write to `BSRR` would raise all of them together, so the reading is
+coupling from the EN lead into neighbouring analyser leads (as in HV-13), not
+steps on the pins. **Not proved**: needs a capture with the EN lead kept apart.
+
 ### ESTOP-03 — STEP cut under Ethernet load (outline)
 
 Needs HV-25, HV-30 and HV-33 passed first. Start 5-axis motion from the
