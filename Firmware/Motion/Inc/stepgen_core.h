@@ -88,11 +88,16 @@ typedef struct {
 bool stepgen_timing_compute(uint32_t max_rate_hz, uint32_t tick_hz,
                             uint32_t half_ticks, stepgen_axis_timing_t *out);
 
+/** Most steps an axis may owe from the time it was held silent for a DIR
+ *  change; anything beyond is dropped (and pos_output shows it). */
+#define STEPGEN_DIR_DEBT_MAX_STEPS   8
+
 typedef struct {
     uint32_t phase;             /**< DDA accumulator                        */
     uint32_t inc;               /**< |rate|, <= the axis cap                */
     int8_t   dir_sign;          /**< -1 / 0 / +1, commanded motion sign     */
     uint8_t  dir_level;         /**< level currently on the DIR pin         */
+    int8_t   phase_sign;        /**< direction phase counts in; 0 = not yet */
     uint8_t  dir_known;         /**< a DIR level has been committed once    */
     uint8_t  armed;             /**< a reversal is armed (queue depth 1)    */
     uint8_t  armed_level;       /**< level to write at the target half      */
@@ -101,6 +106,9 @@ typedef struct {
     uint32_t last_step_tick;    /**< absolute tick the last pulse STARTED   */
     uint32_t hi_left;           /**< pulse ticks still owed to the next fill*/
     uint8_t  has_last_step;     /**< last_step_tick is valid                */
+    /* Motion commanded but not emitted while held for DIR, in steps Q32,
+     * signed in the direction of phase_sign. Repaid while moving. */
+    int64_t  debt;
     int64_t  pos_planned;       /**< steps written into the ring (ADR-009)  */
     int64_t  pos_output;        /**< steps the DMA has actually emitted     */
     int32_t  steps_in_half[2];  /**< staged step delta per physical half    */

@@ -380,23 +380,23 @@ Both conversions are checked, not assumed:
 Rounding is to nearest rather than truncating, which removes the bias.
 
 **Measured accuracy, and the one thing a host must not assume.** The host
-test suite counts the pulses the engine actually emits for a given block.
-Two properties hold, and they are not the same:
+test suite counts the pulses the engine actually emits for a given block:
 
-- The device **never emits more steps than commanded.** Overshoot would be
-  uncommanded motion; this is a safety property, not an accuracy one.
-- The device may be **up to one step behind** the commanded total at any
-  instant, and is, at the end of a run. The engine carries a fractional
-  phase accumulator across segments, so the last step of a segment
-  generally lands at the start of the next one. A run that continues makes
-  it up; a run that stops does not.
+- The position stays **within one step** of the commanded one. The engine
+  carries a fractional phase accumulator across segments, so the last step of
+  a segment generally lands at the start of the next one. A run that
+  continues makes it up; a run that stops does not.
+- Around a **change of direction** the reversing axis waits for DIR (up to
+  258 µs) and then catches up (ADR-020). Should it owe more than 8 steps,
+  which takes a reversal at over about 30 kHz without a ramp, the rest is
+  never emitted.
 
 `[DESIGN-RECOMMENDATION]` A host must therefore not treat "I sent N steps"
 as "N steps were emitted". It should close the loop from `pos_output[]` in
 the status (§6), exactly as `ncPod`'s plugin does from its own `vtotal[]`.
 The long-run residual from rounding alone is far smaller — under
 4 × 10⁻⁶ steps per 4 ms slice, a few steps per hour of continuous motion —
-but the one-step lag is structural and present from the first block.
+but the one-step uncertainty is structural.
 
 ### 5.4 Fractional carry is the host's job
 

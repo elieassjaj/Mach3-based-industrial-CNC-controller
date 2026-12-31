@@ -29,7 +29,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import c5p1
 import estop03
-import hv36  # noqa: E402
+import hv36
+import hv61  # noqa: E402
 
 # ---------------------------------------------------------------- golden --
 # Printed by a host build of Firmware/Net/Src/cnc_protocol.c.
@@ -708,6 +709,23 @@ class Hv36Tests(unittest.TestCase):
             fake.close()
         self.assertIn("moves completed: 4, moves with a problem: 0", out, out)
         self.assertEqual(rc, 0)
+
+
+class Hv61Tests(unittest.TestCase):
+
+    def test_both_parts_against_the_simulated_device(self):
+        fake = FakeDevice()
+        out = []
+        try:
+            rc = hv61.main(["--host", fake.addr[0], "--port",
+                            str(fake.addr[1]), "--blocks", "3",
+                            "--wait-minutes", "0.002",
+                            "--reply-timeout", "0.5"], out=out.append)
+        finally:
+            fake.close()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("HV-61: PASS", out)
+        self.assertEqual(sum(1 for line in out if "OK  error" in line), 3, out)
 
 
 class TransportTests(unittest.TestCase):

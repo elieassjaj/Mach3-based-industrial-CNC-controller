@@ -2747,16 +2747,8 @@ argument.
    Phase 2/3 packet and the Mach3 plugin set them, `stepgen_configure_axis_rates()`
    is called from firmware or the debugger (`stepgen_stim_set_rates()`), and the
    default profile (all axes 1 MHz) applies.
-6. *A reversing axis loses the steps that fall in its silent time.* The DDA
-   phase is held, but the segment's time runs on, so those steps are never
-   emitted (an earlier revision of this item said no step is lost; that was
-   wrong). On or near a half boundary it is `q + g` ticks (4 steps at the
-   1 MHz ceiling). In the middle of a half it is up to one half, 256 µs at the
-   default ring, which predates this ADR (ADR-006) and is still open. A planner
-   that reverses through zero speed loses a small fraction of a step per
-   reversal; `STATUS.pos_output` reports what was really emitted.
-   The first move after reset does the same without any reversal, because the
-   DIR level is not yet known (HV-36 run: 3,999,997 of 4,000,000 steps).
+6. *A reversing axis loses the steps that fall in its silent time.* Superseded
+   by ADR-020: they are now owed and repaid.
 
 *Correction (refill cost).* The first widening pass searched the run for each
 wide axis (HV-60d: 29,913 of 43,008 cycles with three wide axes). It now takes
@@ -2807,6 +2799,51 @@ has no way to carry those rates (`INFO` reports only the fastest axis').
   maximum, the STEP width has no margin over a driver that needs `P/2`).
 - Driver minimum STEP low time and maximum step rate are needed beside the
   three values above.
+
+### ADR-020 — Position accounting across DIR changes
+
+**Status:** accepted by the owner (2026-12-31). Implemented and host-tested.
+**Hardware: TBD** (HV-61, and HV-04, HV-14, HV-36, HV-60 again).
+
+**Context:** simulating the step core over real tool paths showed three ways
+in which `pos_output` drifted from the commanded position, none of them
+visible on a move in one direction:
+
+1. The DDA accumulator kept its value across a change of direction. Progress
+   towards the next step one way was counted as progress the other way: up to
+   two steps per reversal, adding up.
+2. Time an axis was held silent for DIR (ADR-006, ADR-018), up to one ring
+   half plus the guard (258 µs), was never emitted. This includes the first
+   move after reset.
+3. A guard time left in `block_until_tick` reads as being in the future once
+   2^31 ticks have passed (18 minutes at 2 MHz): an axis that then moved on in
+   the same direction did not move at all, for the next 18 minutes.
+
+For example, 4,000 reversals of a 2 mm zigzag ended 24 steps from where they
+were commanded.
+
+**Decision:**
+- At a change of direction the accumulator is mirrored (`phase = ~phase`).
+- What a held axis would have moved is kept as a signed debt and repaid once
+  it moves, at no more than twice its speed and never above its cap. The debt
+  is limited to `STEPGEN_DIR_DEBT_MAX_STEPS` (8); more than that means a
+  reversal at over about 30 kHz without a ramp, and is dropped as before.
+- Debt is discarded with the motion it belongs to (stop, fault, E-stop).
+- Expired guard times are brought up to date on every ring half.
+
+**Rejected:** freezing all axes until DIR is written (loses nothing, but stops
+every axis for up to 256 µs in mid-motion); writing DIR by DMA (removes the
+wait itself, at the price of a second ring, a new DMA stream and revalidating
+ADR-006).
+
+**Consequences:** the reversing axis still pauses for up to 258 µs and then
+catches up. A move that starts at the ceiling rate, with no ramp, has no room
+to repay and stays up to two steps short, as before. The emission loop is
+unchanged; the work added around it in the refill has not been measured.
+
+**Validation result:** `make test` and `make test-2mhz` pass, with new cases
+for 2,000 reversals, the first move and 2^31 ticks (each fails on the previous
+core); `make test-arm` passes. **Hardware: TBD.**
 
 
 ---

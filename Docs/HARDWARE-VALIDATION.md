@@ -1367,7 +1367,27 @@ one constant in `cnc_io_config.h` — it is an assumption, not a measurement
 
 ---
 
+### HV-61 — No step lost at reversals or in a long run (**ADR-020**)
+
+**Drivers and motors disconnected.**
+
+1. `python Tools/hv61.py`: all five axes reverse on every 4 ms slice (4,991
+   reversals each, 5 to 25 kHz), then move ahead by a known distance.
+2. `python Tools/hv61.py --wait-minutes 19`: the same, then 19 minutes with the
+   engine `RUNNING`, then a move in the same direction.
+
+*Pass.* Each position within one step of the commanded one, no underrun, no
+starvation, and the axes move after the wait. The position is the firmware's
+own count (`pos_output`, matched against an analyser in HV-33 and HV-36);
+`Tools/analyze_dir_reversal.py` on a capture of part 1 checks DIR setup and
+hold at the same time.
+
 ## 6. Results table
+
+**ADR-020 changed the step core after HV-04, HV-14, HV-36 and HV-60 were run.**
+Their rows describe the previous core; they are to be repeated, together with
+HV-61. Step counts in the older rows that fall a few short of the commanded
+number are the loss ADR-020 removes.
 
 `NOT RUN` is the correct entry until hardware exists. It must not be
 replaced by an expectation.
@@ -1425,6 +1445,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-34 Backpressure under a burst | **PASS** (as reported) | `move` 20,000 steps over 2 s: queue down to 3 of 64 free, back to 64; 162 blocks refused and re-sent; X `pos_output` 21,999 = 1,999 + 20,000, `last_block_seq` 34, faults 0, `QUEUE_FULL` flag only | 2026-12-31 (as reported) | Position from the device; pulses not counted on the pin in this run |
 | HV-35 A lost block stops the machine | **PASS** (as reported) | `--gap-after 1`: block 37 refused `sequence gap`, `SEQ_GAP` latched, queue discarded, motion stopped (X +5 steps of 4,000), `READY`, drives flag kept. Second `move` refused by the tool, position unchanged. `clear-fault`, `start`, `move` 2,000: exactly +2,000 (22,004 to 24,004), block numbering restarted The missing block (19) sent straight to the device while latched: `wrong state`, `last_block_seq` 18 and position unchanged, `SEQ_GAP` kept | 2026-12-31 (as reported) | EN read from the status flag; `PD15` not metered in this test (0 V in HV-32, same controlled stop) |
 | HV-36 Timing unaffected by protocol traffic | **PASS** (as reported) | 4 moves × 5 axes: every one of 4,000,000 pulses present per axis and move; period 0.9375–1.0625 µs, high 0.4375–0.5625 µs, the same quiet and under all three floods; no `underruns`, no `starved_ticks` | 2026-12-31 (as reported) | Logic analyser 16 MS/s (±62.5 ns), 90 Mbit/s. Of the own-port flood the device counted 31,817 of 67,730 packets. Run without reset after an earlier one: the first move after reset is 3 steps short (ADR-018 item 6) |
+| HV-61 Reversals and long runs (ADR-020) | NOT RUN | — | — | `Tools/hv61.py` |
 | HV-40 E-STOP interlock registered | **PASS** (self-test) | Gate registered | 2026-12-30 (as reported) | |
 | HV-41 EXTI / NVIC configuration | **PASS** (self-test) | `measured` 0 (no mismatch) | 2026-12-30 (as reported) | |
 | HV-42 Inputs idle at rest | **PASS** (self-test) | `0x7FFF` | 2026-12-30 (as reported) | No switches connected on the prototype |

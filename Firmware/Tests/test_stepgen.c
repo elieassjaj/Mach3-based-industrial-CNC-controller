@@ -227,7 +227,12 @@ static void test_rate_accuracy(void)
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         const int64_t inc   = stepgen_rate_from_hz(hz[a]);
         const int64_t ticks = (int64_t)D - (int64_t)guard_of(a);
-        const int64_t exact = (inc * ticks) >> 32;      /* floor, phase0 == 0 */
+        /* What the first move's DIR guard held back is repaid with the room
+         * the axis has below the ceiling: none at all at the ceiling. */
+        const int64_t held  = inc * (int64_t)guard_of(a);
+        const int64_t room  = (stepgen_rate_from_hz(CEIL) - inc) * ticks;
+        const int64_t repaid = (room < held) ? room : held;
+        const int64_t exact = (inc * ticks + repaid) >> 32; /* phase0 == 0 */
         CHECK_EQI(count_rising(&g_sim_trace, a), exact);
     }
     stepgen_status_t st;
@@ -446,7 +451,7 @@ static void test_starvation(void)
 
     const uint32_t n   = count_rising(&g_sim_trace, MOTION_AXIS_A);
     const int64_t  inc = stepgen_rate_from_hz(hz[MOTION_AXIS_A]);
-    CHECK_EQI(n, (inc * (1000 - guard_of(MOTION_AXIS_A))) >> 32);
+    CHECK_EQI(n, (inc * 1000) >> 32);     /* the guard's share repaid */
 
     /* ADR-010, owner-confirmed: a paused command stream must NOT
      * de-energise the drives, or an axis can drift or drop under load. */
@@ -635,6 +640,115 @@ static void test_validation(void)
 /* ------------------------------------------------------------------ */
 /* 11. Queue behaviour                                                 */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* Position accounting through reversals                               */
+/* ------------------------------------------------------------------ */
+static void test_reversal_accounting(void)
+{
+    TCASE("2000 reversals, wherever they fall, end where commanded");
+    begin();
+
+    /* Out and back again, with a length that changes from pair to pair so
+     * that reversals land all over the ring halves. Speed is what a planner
+     * would leave around a reversal: slow. */
+    double fwd[MOTION_AXIS_COUNT] = {0}, rev[MOTION_AXIS_COUNT] = {0};
+    fwd[MOTION_AXIS_X] =  CEIL / 64.0;
+    rev[MOTION_AXIS_X] = -CEIL / 64.0;
+    fwd[MOTION_AXIS_Y] =  CEIL / 40.0;
+    rev[MOTION_AXIS_Y] = -CEIL / 40.0;
+    const double rest[MOTION_AXIS_COUNT] = {0};
+
+    CHECK(stepgen_start());
+    const uint32_t PAIRS = 1000u;
+    uint32_t sent = 0;
+    while (sent < 2u * PAIRS) {
+        const uint32_t len = 1100u + ((sent / 2u) * 97u) % 900u;
+        if (try_submit(len, (sent & 1u) ? rev : fwd, sent)) {
+            sent++;
+        } else {
+            sim_port_run_ticks(64u);
+        }
+    }
+    while (!try_submit(4000u, rest, sent)) { sim_port_run_ticks(64u); }
+    sim_port_run_ticks(MOTION_SEGMENT_QUEUE_DEPTH * 2000u + 8u * STEPGEN_HALF_TICKS);
+
+    stepgen_status_t st;
+    stepgen_get_status(&st);
+    /* The rates are not whole fractions of 2^32, so allow the last step. */
+    CHECK(st.pos_output[MOTION_AXIS_X] >= -1 && st.pos_output[MOTION_AXIS_X] <= 1);
+    CHECK(st.pos_output[MOTION_AXIS_Y] >= -1 && st.pos_output[MOTION_AXIS_Y] <= 1);
+    CHECK_EQI(st.faults, STEPGEN_FAULT_NONE);
+    printf("\n      after %u reversals: X %lld, Y %lld steps from the start%*s",
+           2u * PAIRS - 1u, (long long)st.pos_output[MOTION_AXIS_X],
+           (long long)st.pos_output[MOTION_AXIS_Y], 4, "");
+    TDONE();
+}
+
+static void test_first_move_is_whole(void)
+{
+    TCASE("the first move loses nothing to its DIR write");
+    begin();
+
+    double hz[MOTION_AXIS_COUNT];
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) { hz[a] = CEIL / 4.0; }
+    const double rest[MOTION_AXIS_COUNT] = {0};
+    submit(4000u, hz, 1);
+    submit(2000u, rest, 2);
+    CHECK(stepgen_start());
+    sim_port_run_ticks(8u * STEPGEN_HALF_TICKS + 6000u);
+
+    const int64_t want = (stepgen_rate_from_hz(hz[0]) * 4000) >> 32;
+    for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+        CHECK_EQI(count_rising(&g_sim_trace, a), want);
+    }
+    TDONE();
+}
+
+/* The core is driven directly: 18 minutes of ticks through the port
+ * simulation would take far too long. */
+static void test_axis_still_moves_after_2_31_ticks(void)
+{
+    TCASE("an axis still moves after 2^31 ticks of running");
+
+    static motion_segment_queue_t q;
+    static stepgen_core_t c;
+    static uint32_t ring[STEPGEN_RING_TICKS];
+    static const stepgen_axis_config_t cfg[MOTION_AXIS_COUNT] = {
+        {1u << 8, 1u << 8, false},   {1u << 9, 1u << 9, false},
+        {1u << 10, 1u << 10, false}, {1u << 11, 1u << 11, false},
+        {1u << 12, 1u << 12, false}};
+    msq_init(&q);
+    stepgen_core_init(&c, cfg, &q, ring, STEPGEN_RING_TICKS);
+    stepgen_core_fill_half(&c, 0u, 0u);
+    stepgen_core_fill_half(&c, 1u, 1u);
+
+    uint32_t now = 0;               /* logical half now playing */
+    const uint32_t wrap_halves = (uint32_t)(0x80000000ull / STEPGEN_HALF_TICKS);
+    for (uint32_t round = 0; round < 3u; round++) {
+        if (round != 0u) {          /* idle, still running */
+            for (uint32_t i = 0; i < wrap_halves + 100u; i++) {
+                now++;
+                stepgen_core_fill_half(&c, (now - 1u) & 1u, now + 1u);
+            }
+        }
+        const int64_t before = c.axis[MOTION_AXIS_X].pos_output;
+        motion_segment_t s;
+        memset(&s, 0, sizeof(s));
+        s.duration_ticks = 4000u;
+        s.rate[MOTION_AXIS_X] = 1 << 30;           /* 1000 steps */
+        CHECK(msq_push(&q, &s));
+        for (uint32_t i = 0; i < 40u; i++) {
+            uint32_t bsrr;
+            now++;
+            (void)stepgen_core_take_dir_write(&c, now, &bsrr);
+            stepgen_core_commit_half(&c, (now - 1u) & 1u);
+            stepgen_core_fill_half(&c, (now - 1u) & 1u, now + 1u);
+        }
+        CHECK_EQI(c.axis[MOTION_AXIS_X].pos_output - before, 1000);
+    }
+    TDONE();
+}
+
 static void test_queue(void)
 {
     TCASE("segment queue is exact at the full/empty boundaries");
@@ -1181,6 +1295,9 @@ int main(void)
     test_exact_axis_max_accepted();
     test_wide_pulses_changing_rates();
     test_starvation();
+    test_reversal_accounting();
+    test_first_move_is_whole();
+    test_axis_still_moves_after_2_31_ticks();
     test_underrun_is_fatal();
     test_estop_and_recovery();
     test_state_machine();

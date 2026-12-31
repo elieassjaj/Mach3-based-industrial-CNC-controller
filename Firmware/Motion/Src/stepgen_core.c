@@ -262,6 +262,7 @@ void stepgen_core_rewind(stepgen_core_t *c)
         c->axis[a].has_last_step    = 0u;
         c->axis[a].hi_left          = 0u;
         c->axis[a].armed            = 0u;
+        c->axis[a].debt             = 0;
         c->axis[a].steps_in_half[0] = 0;
         c->axis[a].steps_in_half[1] = 0;
     }
@@ -283,6 +284,7 @@ void stepgen_core_abort(stepgen_core_t *c, uint32_t fault_bits)
         c->axis[a].armed            = 0;
         c->axis[a].hi_left          = 0u;
         c->axis[a].has_last_step    = 0u;
+        c->axis[a].debt             = 0;
         c->axis[a].steps_in_half[0] = 0;
         c->axis[a].steps_in_half[1] = 0;
     }
@@ -407,6 +409,16 @@ static void apply_segment(stepgen_core_t *c, uint32_t at_tick)
                            ? (uint8_t)(new_sign < 0)
                            : (uint8_t)(new_sign > 0);
         ax->dir_sign = new_sign;
+
+        /* The accumulator holds progress towards the next step in the old
+         * direction. Seen from the new one it is the distance still to go,
+         * so it is mirrored; left as it was, each reversal moved the axis'
+         * zero by up to two steps, and the errors added up. */
+        if (ax->phase_sign != 0 && ax->phase_sign != new_sign) {
+            ax->phase = ~ax->phase;
+            ax->debt  = -ax->debt;
+        }
+        ax->phase_sign = new_sign;
 
         if (ax->dir_known && want == ax->dir_level && !ax->armed) {
             continue;                           /* no reversal, no guard */
@@ -788,6 +800,34 @@ static void widen_run(stepgen_core_t *c, uint32_t at, uint32_t n,
 }
 
 /**
+ * Rate to add to a moving axis (negative: to take away) so that it repays
+ * what it owes, at no more than twice its speed and never above its cap.
+ * Shortens @p k so that the run cannot repay more than is owed.
+ */
+static int64_t plan_repay(const stepgen_core_t *c, uint32_t a, uint32_t inc,
+                          uint32_t *k)
+{
+    const int64_t  debt = c->axis[a].debt;
+    const bool     owes = (debt > 0);
+    const uint64_t mag  = owes ? (uint64_t)debt : (uint64_t)-debt;
+    uint32_t b = inc;
+
+    if (owes && b > c->timing[a].max_inc - inc) {
+        b = c->timing[a].max_inc - inc;     /* nothing at the cap itself */
+    }
+    if ((uint64_t)b > mag) {
+        b = (uint32_t)mag;
+    }
+    if (b == 0u) {
+        return 0;
+    }
+    if (mag < (uint64_t)b * *k) {
+        *k = (uint32_t)(mag / b);
+    }
+    return owes ? (int64_t)b : -(int64_t)b;
+}
+
+/**
  * Trailing quiet window (ADR-018), reserved BEFORE the pulses are written.
  *
  * apply_segment() can only choose a target half for pulses that are already
@@ -843,6 +883,12 @@ void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
 
     for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
         c->axis[a].steps_in_half[phalf] = 0;
+        /* A guard that has expired is brought up to date. tick_ge() is only
+         * good for 2^31 ticks (18 minutes at 2 MHz); an older value reads
+         * as being in the future and the axis stops moving. */
+        if (!tick_ge(c->axis[a].block_until_tick, abs_start + 1u)) {
+            c->axis[a].block_until_tick = abs_start;
+        }
     }
 
     uint32_t done = 0;
@@ -880,28 +926,50 @@ void stepgen_core_fill_half(stepgen_core_t *c, uint32_t phalf,
         /* A DIR guard pauses one axis for a few ticks. Rather than testing
          * it inside the hot loop, the run is cut at the tick the guard
          * expires and the axis runs at zero rate until then - which also
-         * freezes its accumulator. The steps that fall inside the pause are
-         * not emitted later: the segment's time runs on. */
+         * freezes its accumulator. The segment's time runs on, so what the
+         * axis should have moved is owed, and repaid once it moves again. */
         uint32_t stop[MOTION_AXIS_COUNT];
         plan_quiet_stop(c, n - done, stop);
 
+        uint32_t held = 0u;             /* bit a: axis a is silent for DIR */
         for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
             stepgen_axis_t *ax = &c->axis[a];
             if (ax->inc != 0u && tick_ge(ax->block_until_tick, t0 + 1u)) {
                 const uint32_t until = ax->block_until_tick - t0;
                 eff[a] = 0u;
+                held  |= 1u << a;
                 if (until < k) { k = until; }
             } else if (stop[a] == 0u) {
                 eff[a] = 0u;            /* quiet ahead of a reversal */
+                held  |= 1u << a;
             } else {
                 eff[a] = ax->inc;
                 if (ax->inc != 0u && stop[a] < k) { k = stop[a]; }
             }
         }
 
+        int64_t extra[MOTION_AXIS_COUNT] = {0};
+        for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+            if (c->axis[a].debt != 0 && eff[a] != 0u) {
+                extra[a] = plan_repay(c, a, eff[a], &k);
+                eff[a]   = (uint32_t)((int64_t)eff[a] + extra[a]);
+            }
+        }
+
         emit_run(c, t0, start + done, k, eff, phalf);
         if (c->any_wide) {
             widen_run(c, start + done, k, eff);
+        }
+
+        for (uint32_t a = 0; a < MOTION_AXIS_COUNT; a++) {
+            stepgen_axis_t *ax = &c->axis[a];
+            if ((held & (1u << a)) != 0u) {
+                const int64_t max = (int64_t)STEPGEN_DIR_DEBT_MAX_STEPS << 32;
+                ax->debt += (int64_t)((uint64_t)ax->inc * k);
+                if (ax->debt > max) { ax->debt = max; }
+            } else {
+                ax->debt -= extra[a] * (int64_t)k;
+            }
         }
 
         c->seg_remaining -= k;
