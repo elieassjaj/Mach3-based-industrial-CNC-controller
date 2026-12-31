@@ -1303,7 +1303,10 @@ host suite catches this in simulation; confirm it on the pin.
 4. Release E-STOP, clear it, re-enable. Confirm **nothing comes back on
    its own**.
 5. Force a `COMM_TIMEOUT` (unplug the cable mid-program). Confirm the relay
-   and spindle drop while `EN` (`PD15`) stays high.
+   and spindle drop while the drives stay enabled (`PD15` LOW with
+`CNC_EN_ACTIVE_HIGH=0`), and that neither comes back after `clear-fault`.
+Before 2026-12-31 they did **not** drop here: a comm timeout leaves the engine
+`READY`, which the interlock permits. Flash a build that includes that fix.
 
 *Pass.* Step 3's `PE2`→relay-open and `PE2`→spindle-low intervals are
 bounded and comparable to HV-18's — they happen in the same interrupt.
@@ -1386,7 +1389,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-51 Spindle PWM configuration | **PASS** (self-test) | 10,000 Hz | 2026-12-30 (as reported) | Register readback; waveform is HV-54 |
 | HV-52 E-STOP output kill registered | **PASS** (self-test) | Kill registered | 2026-12-30 (as reported) | |
 | HV-53 Interlock holds at boot | **PASS** (self-test) | Requests accepted, neither applied | 2026-12-30 (as reported) | |
-| HV-54 Spindle waveform | **PARTIAL** (as reported) | `PB4`, 24 MS/s: 9,999.6 Hz; high time 0.96 to 1.04 µs at 10‰, 24.96 to 25.04 µs at 250‰, 75.00 to 75.04 µs at 750‰, 99.88 to 99.92 µs (low 83 to 125 ns) at 999‰; no edges at 1000‰ | 2026-12-31 (as reported) | Open: level at 1000‰ and 0‰; 1‰: 20,624 of 20,625 pulses 83 to 125 ns, only the first one in the record 208 ns (at exactly sample 500,000, cause not established); 500‰ capture stopped at 7.8 ms with a last pulse of 3.46 µs. Resolution 41.7 ns, not one timer count |
+| HV-54 Spindle waveform | **PASS** (as reported) | `PB4`, 24 MS/s: 9,999.6 Hz; high time 0.96 to 1.04 µs at 10‰, 24.96 to 25.04 µs at 250‰, 50.00 to 50.04 µs at 500‰, 75.00 to 75.04 µs at 750‰, 99.88 to 99.92 µs at 999‰; 1000‰ constant high (3.3 V, no edges), 0‰ constant low; 1‰ 83 to 125 ns | 2026-12-31 (as reported) | Resolution 41.7 ns, not one timer count. 1‰: only the first recorded pulse 208 ns (sample 500,000, cause not established). A first 500‰ capture stopped at 7.8 ms; the repeat was clean |
 | HV-55 Outputs come on and drop | NOT RUN | — | — | Also confirms LED polarity |
 
 ---
