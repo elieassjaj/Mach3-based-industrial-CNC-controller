@@ -924,6 +924,13 @@ count towards one verdict.
 checks (as ESTOP-02), the load received by the device (the script's last
 line), and the worst `PE2`-to-`EN` time within 0.5 µs of ESTOP-02's 0.813 µs.
 
+*Result* (2026-12-31, as reported): **PASS**. 2 single captures (`.vcd`) and
+one long `.sr` capture with 18 presses, judged together: 20 presses in motion,
+worst `PE2`-to-`EN` 0.875 µs, spread 0.375 µs, no STEP rise after `EN`, no
+line left high. No run was disturbed. The script sent 474,445 load packets and
+the device counted 353,511 as received and discarded; where the other quarter
+went was not examined.
+
 ---
 
 ## 5b. Network tests (HV-2x) — Phase 2 / M12
@@ -1383,11 +1390,11 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-15 Ethernet isolation | NOT RUN | — | — | Phase 2 code now exists; needs the board |
 | HV-16 Underrun safety | **PARTIAL** (as reported) | Fault and shutdown after a 10 ms stall: EN off 63 ns after the last STEP edge; STEP replayed during the stall (architectural). HV-16b: fault handler stops STEP and EN (after debugger resume); fault-to-stop time not measured | 2026-12-29 | Owner decision on a hardware watchdog is open |
 | HV-17 Pause holds with EN live | **PASS** (as reported) | STEP stops after the queued segments (116,221 pulses, equal to `pos_output`), `faults` 2 (`SEGMENT_STARVED`), state RUNNING, `PD15` stays enabled | 2026-12-30 | No motor: holding torque not checked |
-| HV-18 E-STOP response | PARTIAL | Idle EN cut (ESTOP-01) and STEP cut in motion (ESTOP-02) | 2026-12-30 | Loaded-link half still open: ESTOP-03. **The one that matters** |
+| HV-18 E-STOP response | **PASS** (as reported) | 140 presses in motion (ESTOP-02 120 unloaded, ESTOP-03 20 loaded): worst `PE2`↓ to `PD15` disabled 0.875 µs (0.813 unloaded); idle cut, latch and explicit clear (ESTOP-01) | 2026-12-31 | Logic analyser, not a scope. 120 of the presses used a wire from `PB8`, not the button. Prototype without drivers or motors. **The one that matters** |
 | ESTOP-01 EN cut, latch, explicit clear | **PASS** | worst PE2↓→PD15 disable Δt₁ = **1.55 µs** over 10 trials (1.40 µs max of first 5, 1.55 µs max of last 5) | 2026-11-11 (as reported) | Bench, drivers/motors/relay absent, no motion. HEAD `97df451`, `CNC_EN_ACTIVE_HIGH=0`. Steps A–F all as expected. Not reported: per-trial values, scope photo, PE2 fall time. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | HV-06b PD15 stays disabled from reset | **PASS** (as reported) | `PD15` stayed HIGH in reset, boot, idle and `EMERGENCY_STOP`; never LOW | 2026-11-12 | Build `41c4888` (`CNC_EN_ACTIVE_HIGH=0` default; `PD15.PinState=GPIO_PIN_SET` in `.ioc` and `gpio.c`), reflashed. Not reported: instrument, capture, or the HV-06 self-test readout (`CNC_RUN_SELFTEST_AT_BOOT` defaults to 0, so the self-test does not run unless enabled). The 'no LOW at power-up' claim rests on the report, not on a stored capture. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | ESTOP-02 STEP cut in motion | **PASS** (as reported) | 120 automatic presses, 1/3/5 axes at 1 MHz and mixed: PE2↓ to `PD15` disabled ≤ 0.813 µs, no STEP rise after it, no line left high | 2026-12-30 | Proposed limits. Self-pressed via `PB8`, not the button. No Ethernet load |
-| ESTOP-03 STEP cut under Ethernet load | **PARTIAL** (as reported) | 2 of 20 presses, 5 axes at 1 MHz, load received: `PE2`↓ to `PD15` disabled 0.750 µs both, no STEP rise after it, none left high; shortest last pulse 0.25 µs (cut) | 2026-12-31 (as reported) | Real button; 8 MS/s (125 ns), no trigger. Load: 137,993 of 196,625 packets received and discarded |
+| ESTOP-03 STEP cut under Ethernet load | **PASS** (as reported) | 20 presses in motion, 5 axes at 1 MHz, link loaded: `PE2`↓ to `PD15` disabled ≤ 0.875 µs (spread 0.375 µs), no STEP rise after it, no line left high | 2026-12-31 (as reported) | Real button, host-driven (`Tools/estop03.py`), 8 MS/s (125 ns), no drivers. Load received: 137,993 of 196,625 (2 presses), 215,518 of 277,820 (18); the rest not accounted for |
 | HV-20 PHY reset pulse | **PASS** (self-test) | Assert 25,265 cycles (≥ 25,200 = 150 µs) | 2026-12-30 (as reported) | **Not meaningful on the prototype**: the module does not bring out `nRST` |
 | HV-21 Buffers in SRAM1 | **PASS** (self-test) | No buffer outside SRAM1 (`measured` 0) | 2026-12-30 (as reported) | On target; earlier static check 2026-09-17 |
 | HV-22 ETH IRQ priority | **PASS** (self-test) | `0x050502`: ETH 5, ETH_WKUP 5, STEP DMA 2 | 2026-12-30 (as reported) | |
