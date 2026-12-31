@@ -42,15 +42,18 @@ def corrupt_frame():
 
 
 class Load:
-    """Send corrupt_frame() at a steady rate from a background thread."""
+    """Send one packet at a steady rate from a background thread;
+    corrupt_frame() unless told otherwise."""
 
-    def __init__(self, addr, mbit):
+    def __init__(self, addr, mbit, packet=None, broadcast=False):
         self.addr = addr
-        self.packet = corrupt_frame()
+        self.packet = packet or corrupt_frame()
         self.pps = mbit * 1e6 / ((len(self.packet) + FRAME_OVERHEAD) * 8)
         self.sent = 0
         self._stop = threading.Event()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if broadcast:
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self):

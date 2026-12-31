@@ -1133,11 +1133,23 @@ clear-fault` (accepted, state stays `READY`, `EN` still asserted) and
 
 The protocol-layer counterpart to HV-15, and the reason both exist.
 
-*Method.* Run HV-11's three-axis 1 MHz stimulus while streaming motion
-blocks and flooding the link with unrelated traffic.
+*Method.* **Drivers and motors disconnected.** `python Tools/hv36.py` streams
+the motion from the host (HV-11's debugger stimulus cannot run alongside a
+stream) - all five axes, 4,000,000 pulses each at 1 MHz - four times: with a
+quiet link, under a flood of the controller's own UDP port, of another port,
+and of the broadcast address (90 Mbit/s requested; the script reports what it
+reached). It checks each move's position, `underruns` and `starved_ticks`.
 
-*Pass.* STEP timing on the scope is indistinguishable from HV-11 with a
-quiet link. Decoding a 32-record block is bounded work at NVIC priority 5,
+*Capture.* `D2`..`D6` = `PA8`..`PA12`, 16 MS/s, 500 M samples (31 s), no
+trigger, saved as `.sr`; start it, then run the script. Then
+`python Tools/analyze_step_train.py hv36.sr` counts every pulse of every move
+and gives the shortest and longest period and high time.
+
+With the cable in, the same run covers conditions 2 to 4 of HV-15, not the
+unplugged one, and not `fill_cycles_max`.
+
+*Pass.* Every pulse present in every move, and period and high time under
+load indistinguishable (within one sample) from the quiet move. Decoding a 32-record block is bounded work at NVIC priority 5,
 strictly below the STEP-DMA vector at 2 (ADR-012), so this should hold —
 but "should" is the word HV tests exist to replace.
 

@@ -28,7 +28,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import c5p1
-import estop03  # noqa: E402
+import estop03
+import hv36  # noqa: E402
 
 # ---------------------------------------------------------------- golden --
 # Printed by a host build of Firmware/Net/Src/cnc_protocol.c.
@@ -202,6 +203,7 @@ class FakeDevice:
         self.relay = 0
         self.spindle = 0
         self.pos = 0
+        self.others = [0, 0, 0, 0]       # positions of the other axes
         self.inputs = 0
 
     def close(self):
@@ -220,7 +222,8 @@ class FakeDevice:
                            self.last_block if self.synced else 0,
                            self.reject, self.inputs, self.relay, self.spindle,
                            0, 0, 0, self.rx[0], self.rx[1], self.rx[2], 0)
-        payload = head + struct.pack("<5q", self.pos, 0, 0, 0, 0)
+        payload = head + struct.pack("<5q", *(v // 65536 for v in
+                                          [self.pos] + self.others))
         return c5p1.frame(c5p1.OP_STATUS, seq, payload)
 
     def _info(self, seq):
@@ -338,7 +341,9 @@ class FakeDevice:
                 self._rej(7, 8)
                 return False
         for i in range(count):
-            self.pos += struct.unpack_from("<5i", p, 8 + 20 * i)[0]
+            rec = struct.unpack_from("<5i", p, 8 + 20 * i)
+            self.pos += rec[0]
+            self.others = [a + b for a, b in zip(self.others, rec[1:])]
         self.queue += count
         self.last_block = block
         self.synced = True
@@ -686,6 +691,23 @@ class Estop03Tests(unittest.TestCase):
     def test_load_frame_is_dropped_by_the_codec(self):
         with self.assertRaises(c5p1.ProtocolError):
             c5p1.unframe(estop03.corrupt_frame())
+
+
+class Hv36Tests(unittest.TestCase):
+
+    def test_four_moves_with_the_counters_checked(self):
+        fake = FakeDevice()
+        out = []
+        try:
+            rc = hv36.main(["--host", fake.addr[0], "--port",
+                            str(fake.addr[1]), "--seconds", "0.6",
+                            "--load-mbit", "1", "--broadcast", "127.0.0.1",
+                            "--pause", "0.05", "--reply-timeout", "0.5"],
+                           out=out.append)
+        finally:
+            fake.close()
+        self.assertIn("moves completed: 4, moves with a problem: 0", out, out)
+        self.assertEqual(rc, 0)
 
 
 class TransportTests(unittest.TestCase):

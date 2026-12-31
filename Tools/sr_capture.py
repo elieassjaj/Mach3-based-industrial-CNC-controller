@@ -44,10 +44,11 @@ def _hits(data, pattern, lo, hi):
         i = data.find(pattern, i + 1)
 
 
-def _despike(bits, held):
-    """Remove 0/1 runs shorter than held samples, at C speed."""
+def _despike(bits, held, levels=(0, 1)):
+    """Remove 0/1 runs shorter than held samples, at C speed. levels says
+    which runs, and in which order."""
     for k in range(1, held):
-        for level in (0, 1):
+        for level in levels:
             other = bytes([1 - level])
             spike = other + bytes([level]) * k + other
             for _ in range(2):          # neighbours share their end samples
