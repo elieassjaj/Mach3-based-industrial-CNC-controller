@@ -2,14 +2,13 @@
 """ESTOP-02: measure every E-STOP press in one logic-analyser capture.
 
 Input: a sigrok/PulseView VCD holding PE2 (the E-STOP input), PD15 (EN) and
-the STEP lines, with any number of presses in it - by hand, or from
-stepgen_stim_estop_auto(). Only the standard library is used.
+the STEP lines, with any number of presses in it. Only the standard library is used.
 
     python Tools/analyze_estop.py capture.vcd
         [--pe2 D0] [--en D1] [--step D2,D3,D4,D5,D6] [--en-active-high]
 
 A press is one EN-disable edge. Presses more than --gap-ms apart are reported
-as separate groups (the automatic stimulus pauses between its cases). Per
+as separate groups. Per
 group, worst case over its presses:
 
     (a) PE2 falling edge -> PD15 at the disabled level

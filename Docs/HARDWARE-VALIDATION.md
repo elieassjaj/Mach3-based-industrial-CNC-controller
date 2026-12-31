@@ -821,7 +821,10 @@ to one of the presses (a call that starts motion does not return). The three
 presses meet the proposed limits; **ESTOP-02 is not complete** (3 of the 20 or
 more trials per stimulus, one stimulus of four).
 
-*ESTOP-02, automatic form* (self-test build). The board presses its own
+*ESTOP-02, automatic form* (self-test build). **Removed after the pass**, at
+the owner's request, so that nothing in the firmware reuses the relay pin:
+`stepgen_stim_estop_auto()` is in the history up to `c2d4a87`, should it be
+needed again. `Tools/analyze_estop.py` stays and also measures manual presses. The board presses its own
 E-STOP: one wire from the `RELAY` test point (`PB8`) to `PE2`. `PB8` is also
 `TIM4_CH3`; for the test it is open drain and the timer pulls it low in
 hardware 1.5 to 3 ms after motion starts, at a random moment, and it is put
