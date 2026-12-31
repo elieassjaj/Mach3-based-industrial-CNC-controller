@@ -903,15 +903,15 @@ its wiring, Ethernet load (ESTOP-03).
 Needs HV-25, HV-30 and HV-33 passed first. **Drivers and motors
 disconnected.**
 
-*Conditions.* `python Tools/estop03.py` streams motion on all five axes at the
+*Conditions.* `python Tools/estop03.py --reply-timeout 0.01` streams motion on all five axes at the
 device's maximum step rate, floods the link with full-size packets that have a
 wrong CRC (50 Mbit/s by default: each is received, checksummed, counted in
 `rx_dropped` and dropped), and after every press waits for the release, clears
 the stop and starts again. `--no-load` gives the unloaded comparison.
 
-*Capture.* `D0` = `PE2`, `D1` = `PD15`, `D2`..`D6` = `PA8`..`PA12`, 16 MS/s,
-one capture per press: trigger on the **rising** edge of `D1`, pre-trigger 50 %,
-1 M samples. Start the capture when the script says the axes are moving, press,
+*Capture.* `D0` = `PE2`, `D1` = `PD15`, `D2`..`D6` = `PA8`..`PA12`,
+one capture per press, without a trigger (on the bench a trigger on `D1` fired
+at once): 8 MS/s, 32 M samples. Start the capture when the script says the axes are moving, press within 3 s,
 save, release. Then, over all the files:
 
     python Tools/analyze_estop.py estop03_*.vcd
@@ -1383,7 +1383,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | ESTOP-01 EN cut, latch, explicit clear | **PASS** | worst PE2↓→PD15 disable Δt₁ = **1.55 µs** over 10 trials (1.40 µs max of first 5, 1.55 µs max of last 5) | 2026-11-11 (as reported) | Bench, drivers/motors/relay absent, no motion. HEAD `97df451`, `CNC_EN_ACTIVE_HIGH=0`. Steps A–F all as expected. Not reported: per-trial values, scope photo, PE2 fall time. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | HV-06b PD15 stays disabled from reset | **PASS** (as reported) | `PD15` stayed HIGH in reset, boot, idle and `EMERGENCY_STOP`; never LOW | 2026-11-12 | Build `41c4888` (`CNC_EN_ACTIVE_HIGH=0` default; `PD15.PinState=GPIO_PIN_SET` in `.ioc` and `gpio.c`), reflashed. Not reported: instrument, capture, or the HV-06 self-test readout (`CNC_RUN_SELFTEST_AT_BOOT` defaults to 0, so the self-test does not run unless enabled). The 'no LOW at power-up' claim rests on the report, not on a stored capture. *Taken on a build at the original 4 MHz tick. The quantity measured (an EN-cut time in µs / a pin level at reset) does not depend on the tick, so the result is kept, but it was not repeated on the current configuration.* |
 | ESTOP-02 STEP cut in motion | **PASS** (as reported) | 120 automatic presses, 1/3/5 axes at 1 MHz and mixed: PE2↓ to `PD15` disabled ≤ 0.813 µs, no STEP rise after it, no line left high | 2026-12-30 | Proposed limits. Self-pressed via `PB8`, not the button. No Ethernet load |
-| ESTOP-03 STEP cut under Ethernet load | NOT RUN | — | — | Host-driven via `Tools/c5p1.py`; needs HV-30/HV-33 first |
+| ESTOP-03 STEP cut under Ethernet load | **PARTIAL** (as reported) | 2 of 20 presses, 5 axes at 1 MHz, load received: `PE2`↓ to `PD15` disabled 0.750 µs both, no STEP rise after it, none left high; shortest last pulse 0.25 µs (cut) | 2026-12-31 (as reported) | Real button; 8 MS/s (125 ns), no trigger. Load: 137,993 of 196,625 packets received and discarded |
 | HV-20 PHY reset pulse | **PASS** (self-test) | Assert 25,265 cycles (≥ 25,200 = 150 µs) | 2026-12-30 (as reported) | **Not meaningful on the prototype**: the module does not bring out `nRST` |
 | HV-21 Buffers in SRAM1 | **PASS** (self-test) | No buffer outside SRAM1 (`measured` 0) | 2026-12-30 (as reported) | On target; earlier static check 2026-09-17 |
 | HV-22 ETH IRQ priority | **PASS** (self-test) | `0x050502`: ETH 5, ETH_WKUP 5, STEP DMA 2 | 2026-12-30 (as reported) | |
