@@ -1145,6 +1145,11 @@ trigger, saved as `.sr`; start it, then run the script. Then
 `python Tools/analyze_step_train.py hv36.sr` counts every pulse of every move
 and gives the shortest and longest period and high time.
 
+The first move after a reset comes up short (3 steps on each axis here): its
+DIR level is not yet known, so the core writes it behind a 5-tick guard and
+the steps falling in that time are never emitted (ADR-018, item 6). Run the
+script once before capturing.
+
 With the cable in, the same run covers conditions 2 to 4 of HV-15, not the
 unplugged one, and not `fill_cycles_max`.
 
@@ -1419,7 +1424,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-33 A real move, end to end | **PASS** (as reported) | `move` 2,000 steps over 2 s: 1,999 pulses on `PA8` (limit 2,000 ±1), 1,000.0 Hz, no missing pulse, high 437.5 to 562.5 ns. Debugger: X `pos_output` = `pos_planned` = 1,999, other axes 0, faults 0, underruns 0, `RUNNING` | 2026-12-31 (as reported) | `queue_free` dip and recovery not watched (HV-34 exercises the queue) |
 | HV-34 Backpressure under a burst | **PASS** (as reported) | `move` 20,000 steps over 2 s: queue down to 3 of 64 free, back to 64; 162 blocks refused and re-sent; X `pos_output` 21,999 = 1,999 + 20,000, `last_block_seq` 34, faults 0, `QUEUE_FULL` flag only | 2026-12-31 (as reported) | Position from the device; pulses not counted on the pin in this run |
 | HV-35 A lost block stops the machine | **PASS** (as reported) | `--gap-after 1`: block 37 refused `sequence gap`, `SEQ_GAP` latched, queue discarded, motion stopped (X +5 steps of 4,000), `READY`, drives flag kept. Second `move` refused by the tool, position unchanged. `clear-fault`, `start`, `move` 2,000: exactly +2,000 (22,004 to 24,004), block numbering restarted The missing block (19) sent straight to the device while latched: `wrong state`, `last_block_seq` 18 and position unchanged, `SEQ_GAP` kept | 2026-12-31 (as reported) | EN read from the status flag; `PD15` not metered in this test (0 V in HV-32, same controlled stop) |
-| HV-36 Timing unaffected by protocol traffic | NOT RUN | — | — | Protocol-layer counterpart to HV-15 |
+| HV-36 Timing unaffected by protocol traffic | **PARTIAL** (as reported) | Three flood moves complete in the capture: 4,000,000 pulses per axis, period 0.9375–1.0625 µs, high 0.4375–0.5625 µs; device counters clean over a whole 4-move run. First move after reset: 3 steps short on every axis (ADR-018 item 6) | 2026-12-31 (as reported) | Quiet-link move cut off in the capture (2,179,536 pulses, same period and width): to repeat. 90 Mbit/s; of the own-port flood the device counted 32,417 of 68,758 packets |
 | HV-40 E-STOP interlock registered | **PASS** (self-test) | Gate registered | 2026-12-30 (as reported) | |
 | HV-41 EXTI / NVIC configuration | **PASS** (self-test) | `measured` 0 (no mismatch) | 2026-12-30 (as reported) | |
 | HV-42 Inputs idle at rest | **PASS** (self-test) | `0x7FFF` | 2026-12-30 (as reported) | No switches connected on the prototype |

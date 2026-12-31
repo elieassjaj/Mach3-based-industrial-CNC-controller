@@ -75,6 +75,13 @@ class StepTrainTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("dropped : D2 1, D3 0", out)
 
+    def test_a_capture_that_starts_late_says_so(self):
+        rc, out = self.run_on(session()[len(IDLE) + 40_000:], 50_000)
+        self.assertEqual(rc, 1)
+        self.assertIn("begins inside a move", out)
+        _, out = self.run_on(session(), 50_000)
+        self.assertNotIn("begins inside", out)
+
     def test_a_missing_move(self):
         rc, out = self.run_on(session(moves=3), 50_000)
         self.assertEqual(rc, 1)

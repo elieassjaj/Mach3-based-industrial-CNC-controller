@@ -2755,6 +2755,8 @@ argument.
    default ring, which predates this ADR (ADR-006) and is still open. A planner
    that reverses through zero speed loses a small fraction of a step per
    reversal; `STATUS.pos_output` reports what was really emitted.
+   The first move after reset does the same without any reversal, because the
+   DIR level is not yet known (HV-36 run: 3,999,997 of 4,000,000 steps).
 
 *Correction (refill cost).* The first widening pass searched the run for each
 wide axis (HV-60d: 29,913 of 43,008 cycles with three wide axes). It now takes

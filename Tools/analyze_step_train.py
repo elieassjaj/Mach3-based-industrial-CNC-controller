@@ -45,8 +45,15 @@ class Channel:
         self.spikes = 0
         self.moves = []
         self.open = None
+        self.first_high = None      # sample number of the first high seen
+        self.seen = 0
 
     def feed(self, bits, last=False):
+        if self.first_high is None:
+            at = bits.find(1)
+            if at >= 0:
+                self.first_high = self.seen + at
+        self.seen += len(bits)
         buf = self.context + self.pending + bits
         # Short highs first: a spike next to a real edge must not be merged
         # into the pulse by filling the gap between them.
@@ -168,6 +175,9 @@ def main(argv=None):
                      min(m.highs) * sample_us, max(m.highs) * sample_us,
                      "" if good else "<-- FAIL"))
     ok = ok and all(len(c.moves) == args.moves for c in channels)
+    if any(c.first_high is not None and c.first_high < c.gap
+           for c in channels):
+        print("the capture begins inside a move: start it before the script")
     print("levels under 200 ns dropped : "
           + ", ".join("%s %d" % (n, c.spikes)
                       for n, c in zip(names, channels)))
