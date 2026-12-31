@@ -237,6 +237,38 @@ static void test_changed_word(void)
 /* E-STOP                                                              */
 /* ------------------------------------------------------------------ */
 
+/* What the engine looks like at the moment the output kill is called. */
+static stepgen_status_t s_at_kill;
+static unsigned         s_kills;
+
+static void kill_probe(void)
+{
+    stepgen_get_status(&s_at_kill);
+    s_kills++;
+}
+
+static void test_estop_kill_order(void)
+{
+    TCASE("outputs are killed after the pins, before the bookkeeping");
+    /* Discarding the motion clears the whole STEP ring, tens of
+     * microseconds on the target; the relay and spindle must not wait for
+     * it. STEP and EN must still come first. */
+    boot(ALL_IDLE);
+    safety_set_estop_action(kill_probe);
+    CHECK(stepgen_enable_drives());
+    CHECK(stepgen_start());
+    s_kills = 0u;
+
+    sim_safety_assert(SAFETY_ESTOP_INDEX);
+
+    CHECK_EQI(s_kills, 1);
+    CHECK(!s_at_kill.drives_enabled);                       /* pins done  */
+    CHECK_EQI(s_at_kill.state, STEPGEN_STATE_RUNNING);      /* rest not   */
+    CHECK_EQI(engine_state(), STEPGEN_STATE_EMERGENCY_STOP);
+    safety_set_estop_action(NULL);
+    TDONE();
+}
+
 static void test_estop_assert(void)
 {
     TCASE("E-STOP stops the engine inside the interrupt, before any poll");
@@ -451,6 +483,7 @@ int main(void)
     printf("Level-based recovery\n");      test_missed_edge();
     printf("Change notification\n");       test_changed_word();
     printf("E-STOP assertion\n");          test_estop_assert();
+    printf("E-STOP kill order\n");         test_estop_kill_order();
     printf("E-STOP release\n");            test_estop_release();
     printf("ADR-010 release interlock\n"); test_interlock();
     printf("Latches\n");                   test_latches();

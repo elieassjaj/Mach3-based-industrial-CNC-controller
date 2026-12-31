@@ -104,21 +104,20 @@ static void capture_edges(uint16_t now)
 
 void safety_input_on_estop_edge(void)
 {
-    /* The stop comes first, before any bookkeeping. stepgen_emergency_stop()
-     * begins with register writes that halt the timebase, force every STEP
-     * pin low and deassert EN, so the machine is already stopping while the
-     * rest of this function runs. Repeating it on a bouncing contact is
-     * harmless: the same writes land twice. */
+    /* The stop comes first, before any bookkeeping: register writes that
+     * halt the timebase, force every STEP pin low and deassert EN.
+     * Repeating it on a bouncing contact is harmless: the same writes land
+     * twice. */
     if (safety_port_estop_raw_asserted()) {
-        stepgen_emergency_stop();
-
-        /* Motion first, everything else second. The axes are the larger
-         * hazard and their stop is pure register writes; the outputs
-         * follow within the same interrupt, still far ahead of the
-         * superloop. */
+        /* Motion first, everything else second: the axes are the larger
+         * hazard. The outputs follow at once, before the engine discards
+         * its motion - that clears the STEP ring and held the relay closed
+         * for 57 us on the board when it came first. */
+        stepgen_emergency_halt();
         if (s.estop_action != NULL) {
             s.estop_action();
         }
+        stepgen_emergency_stop();
 
         if (!s.estop_asserted) {
             s.estop_asserts++;

@@ -357,6 +357,11 @@ void stepgen_stop(void)
     (void)estop_landed(seen);
 }
 
+void stepgen_emergency_halt(void)
+{
+    stepgen_port_emergency_stop();
+}
+
 void stepgen_emergency_stop(void)
 {
     stepgen_port_emergency_stop();          /* register writes only */

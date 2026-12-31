@@ -78,6 +78,14 @@ void stepgen_stop(void);
 void stepgen_emergency_stop(void);
 
 /**
+ * Only the pin writes of the emergency stop: timebase off, STEP low, EN
+ * disabled. For a handler that has something else to switch off before the
+ * engine's bookkeeping, which takes tens of microseconds. It latches nothing:
+ * stepgen_emergency_stop() must follow before the handler returns.
+ */
+void stepgen_emergency_halt(void);
+
+/**
  * Explicit fault clear (ADR-010: recovery is never automatic).
  * Cannot clear EMERGENCY_STOP - that is structurally distinct and needs
  * stepgen_clear_emergency_stop().

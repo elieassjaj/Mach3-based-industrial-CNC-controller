@@ -1395,7 +1395,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-52 E-STOP output kill registered | **PASS** (self-test) | Kill registered | 2026-12-30 (as reported) | |
 | HV-53 Interlock holds at boot | **PASS** (self-test) | Requests accepted, neither applied | 2026-12-30 (as reported) | |
 | HV-54 Spindle waveform | **PASS** (as reported) | `PB4`, 24 MS/s: 9,999.6 Hz; high time 0.96 to 1.04 µs at 10‰, 24.96 to 25.04 µs at 250‰, 50.00 to 50.04 µs at 500‰, 75.00 to 75.04 µs at 750‰, 99.88 to 99.92 µs at 999‰; 1000‰ constant high (3.3 V, no edges), 0‰ constant low; 1‰ 83 to 125 ns | 2026-12-31 (as reported) | Resolution 41.7 ns, not one timer count. 1‰: only the first recorded pulse 208 ns (sample 500,000, cause not established). A first 500‰ capture stopped at 7.8 ms; the repeat was clean |
-| HV-55 Outputs come on and drop | NOT RUN | — | — | Also confirms LED polarity |
+| HV-55 Outputs come on and drop | **PARTIAL** (as reported) | Step 1: nothing on in `SAFE_IDLE`. Steps 2 and 3, 4 MHz capture: relay closed once, no glitch; `PE2`↓ to `PD15` disabled 0.75 µs, **to relay open 57.0 µs**, last `PB4` edge 30.75 µs after `PE2`↓, no later pulse | 2026-12-31 (as reported) | 57 µs fails "comparable to HV-18": the kill waited for the STEP ring to be cleared. Order fixed in the E-STOP interrupt, not yet re-measured. Steps 4 to 7 open |
 
 ---
 
