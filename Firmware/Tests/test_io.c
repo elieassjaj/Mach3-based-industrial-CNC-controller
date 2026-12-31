@@ -181,6 +181,12 @@ static void test_interlock(void)
     CHECK(!sim_io_relay());
     CHECK(!sim_io_pwm_running());
     TDONE();
+
+    TCASE("nor does enabling the drives again");
+    arm();
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
 }
 
 /* ------------------------------------------------------------------ */

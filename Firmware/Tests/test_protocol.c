@@ -1183,6 +1183,115 @@ static void test_outputs_over_the_wire(void)
     CHECK_EQI(st.spindle_pmille, 0);
     CHECK(!sim_io_relay());
     TDONE();
+
+    TCASE("nor does it come on by itself once the stop is cleared");
+    sim_safety_release(SAFETY_ESTOP_INDEX);
+    for (uint32_t ms = 71; ms <= 72u + SAFETY_ESTOP_RELEASE_MS; ms++) {
+        safety_input_poll(ms);
+    }
+    (void)send_control(CNC_CTL_CLEAR_ESTOP, 80);
+    rl = send_control(CNC_CTL_ENABLE_DRIVES, 81);
+    CHECK(reply_status(rl, &st));
+    CHECK_EQI(st.state, STEPGEN_STATE_READY);
+    io_poll(81);
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
+
+    /* ADR-016 decision 2: whatever stops the command stream also drops the
+     * relay and the spindle. The engine is READY or RUNNING after each of
+     * these, so its state alone does not say that anything happened. */
+    const cnc_motion_record_t r = rec_axis(0, 10);
+
+    TCASE("a lost link drops the relay and the spindle, drives stay live");
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 990);
+    io_poll(990);
+    CHECK(sim_io_relay());
+    CHECK(sim_io_pwm_running());
+    (void)send_motion(1, &r, 1, 0, 1000);
+    CHECK(stepgen_start());
+    (void)cnc_session_tick(1000 + CNC_COMM_TIMEOUT_MS, rx, sizeof(rx));
+    /* Before any io_poll(): the pins drop with the stop itself. */
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    io_poll(1000 + CNC_COMM_TIMEOUT_MS);
+    cnc_session_get_status(&st);
+    CHECK_EQI(st.outputs, 0);
+    CHECK_EQI(st.spindle_pmille, 0);
+    CHECK((st.flags & CNC_SFLAG_DRIVES_ENABLED) != 0);
+    TDONE();
+
+    TCASE("an output request is refused while the stream is halted");
+    rl = send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 1300);
+    CHECK(reply_status(rl, &st));
+    CHECK_EQI(st.last_reject_reason, CNC_REJECT_WRONG_STATE);
+    io_poll(1300);
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
+
+    TCASE("clearing the fault brings neither back");
+    (void)send_control(CNC_CTL_CLEAR_FAULT, 1400);
+    (void)send_control(CNC_CTL_START, 1401);
+    io_poll(1401);
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
+
+    TCASE("a sequence gap drops both");
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 1990);
+    io_poll(1990);
+    CHECK(sim_io_relay());
+    (void)send_motion(1, &r, 1, 0, 2000);
+    CHECK(stepgen_start());
+    (void)send_motion(3, &r, 1, 0, 2001);
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
+
+    TCASE("a queue that runs dry while moving drops both");
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 2990);
+    io_poll(2990);
+    (void)send_motion(1, &r, 1, 0, 3000);       /* no END_OF_PROGRAM */
+    CHECK(stepgen_start());
+    io_poll(3001);
+    CHECK(sim_io_relay());
+    sim_port_run_ticks(SLICE_TICKS + TRACE_TAIL);
+    io_poll(3002);
+    cnc_session_get_status(&st);
+    CHECK_EQI(st.state, STEPGEN_STATE_RUNNING);
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
+
+    TCASE("after an underrun a fresh request is obeyed again");
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 3100);
+    io_poll(3100);
+    CHECK(sim_io_relay());
+    CHECK(sim_io_pwm_running());
+    TDONE();
+
+    TCASE("a program that ends normally keeps them on");
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 3990);
+    (void)send_motion(1, &r, 1, CNC_MOTION_FLAG_END_OF_PROGRAM, 4000);
+    cnc_motion_record_t zero;
+    memset(&zero, 0, sizeof(zero));
+    (void)send_motion(2, &zero, 1, CNC_MOTION_FLAG_END_OF_PROGRAM, 4001);
+    CHECK(stepgen_start());
+    io_poll(4002);
+    sim_port_run_ticks(2u * SLICE_TICKS + TRACE_TAIL);
+    io_poll(4003);
+    CHECK(sim_io_relay());
+    CHECK(sim_io_pwm_running());
+    TDONE();
 }
 
 /* ------------------------------------------------------------------ */

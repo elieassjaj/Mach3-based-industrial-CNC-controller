@@ -91,6 +91,15 @@ static void controlled_stop(void)
     s.motion_active = false;
 }
 
+/* A broken command stream holds position with the drives live (ADR-010),
+ * but the tool must not keep working with nobody driving it: the relay and
+ * the spindle drop with the stop (ADR-016, decision 2). */
+static void stream_halt_stop(void)
+{
+    controlled_stop();
+    io_work_stop();
+}
+
 /* ------------------------------------------------------- motion ------- */
 
 /**
@@ -196,7 +205,7 @@ static void handle_motion(const cnc_header_t *hdr, bool *out_accepted)
              * of the toolpath, so continuing would cut the wrong shape.
              * Stop and require the host to intervene. */
             reject(CNC_REJECT_SEQ_GAP, CNC_PFAULT_SEQ_GAP);
-            controlled_stop();
+            stream_halt_stop();
             return;
         }
     }
@@ -404,6 +413,13 @@ static void handle_outputs(const cnc_header_t *hdr, bool *out_accepted)
          * but this build cannot drive anything. Saying so is the honest
          * reply; accepting silently would tell the host a relay switched. */
         reject(CNC_REJECT_NOT_IMPLEMENTED, 0u);
+        return;
+    }
+
+    /* Refused while the stream is halted, as motion is: the outputs were
+     * dropped with it and only CLEAR_FAULT re-opens either. */
+    if ((s.proto_faults & STREAM_HALT_FAULTS) != 0u) {
+        reject(CNC_REJECT_WRONG_STATE, 0u);
         return;
     }
 
@@ -629,7 +645,7 @@ size_t cnc_session_tick(uint32_t now_ms, uint8_t *reply, size_t reply_cap)
         (s.proto_faults & CNC_PFAULT_COMM_TIMEOUT) == 0u) {
         s.proto_faults |= CNC_PFAULT_COMM_TIMEOUT;
         s.last_reject   = CNC_REJECT_NONE;
-        controlled_stop();
+        stream_halt_stop();
         /* Report the transition now rather than at the next 20 ms slot. A
          * fault is exactly the moment the host most needs to hear from us,
          * and by definition it is not hearing anything else right now. */

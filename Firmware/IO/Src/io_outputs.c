@@ -31,6 +31,7 @@ static struct {
     uint16_t         out_actual;
     uint32_t         inhibit;
     uint32_t         inhibited_count;
+    uint32_t         seen_starved;   /* engine starved_ticks at last poll */
     io_led_pattern_t led_run;
     io_led_pattern_t led_err;
     bool             present;
@@ -162,6 +163,17 @@ void io_poll(uint32_t now_ms)
     const uint32_t inhibit = compute_inhibit(es.state);
     s.inhibit = inhibit;
 
+    /* A request never survives a fault or a stop, including one made while
+     * it was in force: the next ENABLE_DRIVES would otherwise energise it
+     * with nobody asking. An underrun leaves the state RUNNING, so it is
+     * seen by its tick count going up instead. */
+    if (es.state == STEPGEN_STATE_FAULT ||
+        es.state == STEPGEN_STATE_EMERGENCY_STOP ||
+        es.starved_ticks > s.seen_starved) {
+        io_work_stop();
+    }
+    s.seen_starved = es.starved_ticks;
+
     const bool blocked = (inhibit != IO_INHIBIT_NONE);
 
     /* Relay. */
@@ -172,6 +184,13 @@ void io_poll(uint32_t now_ms)
 
     /* Spindle - same interlock, same instant. */
     io_spindle_apply(blocked);
+
+    /* An E-STOP taken between the state read above and these two writes has
+     * just been undone by them. Look again, after the last write. */
+    stepgen_get_status(&es);
+    if (es.state == STEPGEN_STATE_EMERGENCY_STOP) {
+        io_emergency_off();
+    }
 
     /* LEDs. */
     led_patterns_for(es.state, &s.led_run, &s.led_err);
@@ -204,6 +223,17 @@ bool io_request_outputs(uint16_t mask, uint16_t value)
 
 uint16_t io_outputs_requested(void) { return s.out_requested; }
 uint16_t io_outputs_actual(void)    { return s.out_actual;    }
+
+void io_work_stop(void)
+{
+    if (!s.present) {
+        return;
+    }
+    io_port_set_relay(false);
+    io_spindle_force_off();
+    s.out_requested = 0u;
+    s.out_actual    = 0u;
+}
 
 void io_emergency_off(void)
 {

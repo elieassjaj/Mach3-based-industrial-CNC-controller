@@ -649,7 +649,14 @@ firmware holds every output off unless the machine is in `READY` or
 `RUNNING`, and drops them on any fault or emergency stop — including the
 `COMM_TIMEOUT` and underflow faults that ADR-010 lets hold position with
 the drives still energised, because that exemption is about holding force
-and a spinning tool is not holding force (ADR-016, decision 2).
+and a spinning tool is not holding force (ADR-016, decision 2). `SEQ_GAP`
+drops them the same way. While `SEQ_GAP` or `COMM_TIMEOUT` is latched an
+`OUTPUTS` packet is refused with `WRONG_STATE`, and after `CLEAR_FAULT` the
+host has to ask again.
+
+Both supervisions apply only while motion is active (§7.4). An output
+switched on with no motion queued, or left on after `END_OF_PROGRAM`, stays on
+if the host then disappears.
 
 So `STATUS.outputs` and `STATUS.spindle_pmille` report what the pins are
 **actually doing**. When they disagree with what was sent, the interlock is

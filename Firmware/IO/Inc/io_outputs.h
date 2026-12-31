@@ -90,6 +90,13 @@ uint16_t io_outputs_actual(void);
  */
 void io_emergency_off(void);
 
+/**
+ * Relay open, spindle stopped, both requests discarded - for a command
+ * stream that stopped while the engine stays READY or RUNNING (ADR-016,
+ * decision 2). The drives are not touched. Superloop context only.
+ */
+void io_work_stop(void);
+
 /** False until io_init() has succeeded. Drives the protocol's
  *  OUTPUTS_PRESENT flag, so a host can tell "everything off" from "this
  *  firmware cannot drive outputs" - Docs/PROTOCOL.md §6.2. */
