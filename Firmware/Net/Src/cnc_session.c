@@ -24,6 +24,7 @@ typedef struct {
     uint32_t last_block_seq;
     bool     motion_synced;
     bool     motion_active;
+    uint32_t link_downs;      /* link drops seen at the last datagram */
 
     /* Latched, cleared only by CONTROL:CLEAR_FAULT. */
     uint16_t proto_faults;
@@ -98,6 +99,16 @@ static void stream_halt_stop(void)
 {
     controlled_stop();
     io_work_stop();
+}
+
+/* Times the PHY has reported the link going down since net_link_init(). A
+ * count, not the current level, so a drop that has already come back is
+ * still seen. */
+static uint32_t link_drops(void)
+{
+    net_link_status_t link;
+    net_link_get(&link);
+    return link.down_count;
 }
 
 /* ------------------------------------------------------- motion ------- */
@@ -569,6 +580,7 @@ size_t cnc_session_on_datagram(const uint8_t *buf, size_t len, uint32_t now_ms,
      * host is alive even if the content turns out to be stale. */
     s.host_known = true;
     s.last_rx_ms = now_ms;
+    s.link_downs = link_drops();
     if (!s.boot_ms_valid) {
         s.boot_ms       = now_ms;
         s.boot_ms_valid = true;
@@ -635,13 +647,20 @@ size_t cnc_session_tick(uint32_t now_ms, uint8_t *reply, size_t reply_cap)
         return 0;
     }
 
-    /* Comm-timeout supervision, but only while motion is active: a host
-     * that goes quiet between programs is not a fault, because nothing is
-     * moving. Docs/PROTOCOL.md §7.4. */
+    /* Link supervision, while there is something a lost host would leave
+     * running: motion, or a relay or spindle request - moving or at rest.
+     * With neither, a quiet host is not a fault. Lost means silent for the
+     * timeout, or the cable having dropped since the last packet.
+     * Docs/PROTOCOL.md §7.4. */
     bool urgent = false;
 
-    if (s.motion_active &&
-        (now_ms - s.last_rx_ms) >= CNC_COMM_TIMEOUT_MS &&
+    const bool work_on = io_present() &&
+        (io_outputs_requested() != 0u || io_spindle_requested() != 0u);
+    const bool lost =
+        (now_ms - s.last_rx_ms) >= CNC_COMM_TIMEOUT_MS ||
+        link_drops() != s.link_downs;
+
+    if ((s.motion_active || work_on) && lost &&
         (s.proto_faults & CNC_PFAULT_COMM_TIMEOUT) == 0u) {
         s.proto_faults |= CNC_PFAULT_COMM_TIMEOUT;
         s.last_reject   = CNC_REJECT_NONE;

@@ -552,10 +552,13 @@ simply resuming.
 
 ### 7.4 Communication timeout
 
-If no valid host packet arrives for `comm_timeout_ms` (**200 ms**) *while
-motion is active*, the device latches `COMM_TIMEOUT` and performs the same
-controlled stop as §7.3, with the same consequence: the queue is discarded
-and motion is refused until `CONTROL:CLEAR_FAULT`.
+The device supervises the host *while motion is active or a relay or spindle
+request is on*, moving or at rest. The host is lost when no valid packet has
+arrived for `comm_timeout_ms` (**200 ms**), or at once when the Ethernet link
+has gone down since the last packet. The device then latches `COMM_TIMEOUT`,
+performs the same controlled stop as §7.3, and drops the relay and the
+spindle (§9.1): the queue is discarded, and motion and outputs are refused
+until `CONTROL:CLEAR_FAULT`.
 
 **Why 200 ms** `[PROJECT-DECISION]`: the host cadence is 50 Hz (20 ms), so
 200 ms is ten missed cycles — long enough to ride out ordinary Windows
@@ -564,8 +567,12 @@ place. It is also deliberately *shorter* than the time a full queue takes
 to drain (64 slots × 4 ms ≈ 256 ms), so a dead host is diagnosed as a
 timeout, explicitly, rather than surfacing later as motion starvation.
 
-Supervision applies only while motion is active. A host that goes quiet
-between programs is not a fault: nothing is moving.
+With nothing moving and no output requested, a host that goes quiet is not a
+fault.
+
+**What this asks of a host:** while it wants an output on, it must send a
+packet (a `STATUS_REQ` will do) well inside 200 ms, whether or not anything is
+moving. A tool that sends one `OUTPUTS` and exits gets 200 ms of output.
 
 **A dead link is not an E-stop.** `Docs/FIRMWARE-ARCHITECTURE.md` §8 and
 ADR-010 both require the local hardware E-stop path (`PE2`, EXTI priority
@@ -585,7 +592,7 @@ the physical input is still asserted.
 | Out-of-order / stale | `seq` or `block_seq` older | Do not act, reply status |
 | Corrupt packet | magic / version / length / CRC | Drop, count in `rx_dropped`, **no reply** |
 | Burst faster than consumption | `queue_free` | Refuse whole block, `QUEUE_FULL` |
-| Host stops talking | `comm_timeout_ms` | Latch `COMM_TIMEOUT`, controlled stop; no motion until `CLEAR_FAULT` |
+| Host stops talking, or the link drops, with motion active or an output on | `comm_timeout_ms`, or PHY link state | Latch `COMM_TIMEOUT`, controlled stop, relay and spindle off; no motion or outputs until `CLEAR_FAULT` |
 | Host sends nonsense values | payload validation | Reject, `BAD_PARAM`/`RATE_TOO_HIGH`/`SLICE_NOT_EXACT` |
 
 Corrupt packets get no reply on purpose: if the CRC failed, the `seq` in
@@ -654,9 +661,8 @@ drops them the same way. While `SEQ_GAP` or `COMM_TIMEOUT` is latched an
 `OUTPUTS` packet is refused with `WRONG_STATE`, and after `CLEAR_FAULT` the
 host has to ask again.
 
-Both supervisions apply only while motion is active (§7.4). An output
-switched on with no motion queued, or left on after `END_OF_PROGRAM`, stays on
-if the host then disappears.
+An output that is on keeps the link supervised (§7.4), with or without motion,
+so it does not stay on when the host disappears.
 
 So `STATUS.outputs` and `STATUS.spindle_pmille` report what the pins are
 **actually doing**. When they disagree with what was sent, the interlock is

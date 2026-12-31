@@ -20,6 +20,7 @@
  */
 #include "cnc_protocol.h"
 #include "cnc_session.h"
+#include "net_link.h"
 #include "net_config.h"
 #include "stepgen.h"
 #include "safety_input.h"
@@ -1292,6 +1293,95 @@ static void test_outputs_over_the_wire(void)
     CHECK(sim_io_relay());
     CHECK(sim_io_pwm_running());
     TDONE();
+
+    /* At rest: no motion queued, the tool switched on by hand. */
+    TCASE("at rest, a host that keeps talking keeps them on");
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 5000);
+    io_poll(5000);
+    for (uint32_t t = 5000; t <= 5900; t += CNC_COMM_TIMEOUT_MS - 1u) {
+        const size_t n = cnc_encode_simple(tx, sizeof(tx), ++host_seq,
+                                           CNC_OP_STATUS_REQ);
+        (void)deliver(tx, n, t);
+        (void)cnc_session_tick(t + CNC_COMM_TIMEOUT_MS - 1u, rx, sizeof(rx));
+        io_poll(t + CNC_COMM_TIMEOUT_MS - 1u);
+        CHECK(sim_io_relay());
+        CHECK(sim_io_pwm_running());
+    }
+    TDONE();
+
+    TCASE("at rest, a host that goes silent drops both");
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 6000);
+    io_poll(6000);
+    (void)cnc_session_tick(6000 + CNC_COMM_TIMEOUT_MS - 1u, rx, sizeof(rx));
+    CHECK(sim_io_relay());
+    (void)cnc_session_tick(6000 + CNC_COMM_TIMEOUT_MS, rx, sizeof(rx));
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    cnc_session_get_status(&st);
+    CHECK((st.proto_faults & CNC_PFAULT_COMM_TIMEOUT) != 0);
+    CHECK_EQI(st.state, STEPGEN_STATE_READY);
+    CHECK((st.flags & CNC_SFLAG_DRIVES_ENABLED) != 0);
+    TDONE();
+
+    const net_phy_report_t up   = { .link_up = true,
+                                    .speed = NET_SPEED_100M,
+                                    .full_duplex = true };
+    const net_phy_report_t down = { .link_up = false };
+
+    TCASE("a pulled cable drops both without waiting for the timeout");
+    net_link_init();
+    (void)net_link_on_report(&up, 6900);
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 7000);
+    io_poll(7000);
+    (void)cnc_session_tick(7001, rx, sizeof(rx));
+    CHECK(sim_io_relay());
+    (void)net_link_on_report(&down, 7002);
+    (void)cnc_session_tick(7003, rx, sizeof(rx));
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
+
+    TCASE("a drop that came back before anyone looked still counts");
+    (void)net_link_on_report(&up, 7100);
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 7200);
+    io_poll(7200);
+    CHECK(sim_io_relay());
+    (void)net_link_on_report(&down, 7201);
+    (void)net_link_on_report(&up, 7202);
+    (void)cnc_session_tick(7203, rx, sizeof(rx));
+    CHECK(!sim_io_relay());
+    CHECK(!sim_io_pwm_running());
+    TDONE();
+
+    TCASE("a drop from before the last packet is history, not a fault");
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_outputs(CNC_OUT_BIT_RELAY, CNC_OUT_BIT_RELAY, 500u, 7300);
+    io_poll(7300);
+    (void)cnc_session_tick(7301, rx, sizeof(rx));
+    CHECK(sim_io_relay());
+    cnc_session_get_status(&st);
+    CHECK_EQI(st.proto_faults, 0);
+    TDONE();
+
+    TCASE("a pulled cable stops motion at once, too");
+    engine_reset();
+    CHECK(stepgen_enable_drives());
+    (void)send_motion(1, &r, 1, 0, 8000);
+    CHECK(stepgen_start());
+    (void)net_link_on_report(&down, 8001);
+    (void)cnc_session_tick(8002, rx, sizeof(rx));
+    cnc_session_get_status(&st);
+    CHECK((st.proto_faults & CNC_PFAULT_COMM_TIMEOUT) != 0);
+    CHECK_EQI(st.state, STEPGEN_STATE_READY);
+    TDONE();
+    net_link_init();
 }
 
 /* ------------------------------------------------------------------ */

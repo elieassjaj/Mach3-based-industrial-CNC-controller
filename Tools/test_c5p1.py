@@ -547,12 +547,36 @@ class SessionTests(unittest.TestCase):
 
     def test_outputs(self):
         self.run_cli("enable")
-        rc, out = self.run_cli("outputs", "--relay", "on", "--spindle", "250")
+        rc, out = self.run_cli("outputs", "--relay", "on", "--spindle", "250",
+                               "--hold", "0.3")
         self.assertEqual(rc, 0, out)
-        self.assertEqual((self.fake.relay, self.fake.spindle), (1, 250))
+        # held, then switched off on the way out
+        held = [op for op, _ in self.fake.received if op == c5p1.OP_STATUS_REQ]
+        self.assertGreaterEqual(len(held), 3, "the link was kept alive")
+        sent = [op for op, _ in self.fake.received if op == c5p1.OP_OUTPUTS]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual((self.fake.relay, self.fake.spindle), (0, 0))
         rc, out = self.run_cli("outputs", "--spindle", "1001")
         self.assertEqual(rc, 1)
-        self.assertEqual(self.fake.spindle, 250)
+        self.assertEqual(self.fake.spindle, 0)
+
+    def test_switching_off_does_not_hold(self):
+        self.run_cli("enable")
+        rc, out = self.run_cli("outputs", "--relay", "off", "--spindle", "0")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(any("holding" in line for line in out))
+
+    def test_shell_keeps_the_link_alive_and_switches_off_on_exit(self):
+        script = io.StringIO("enable\noutputs --relay on\nsleep 0.3\n")
+        d = self.new_dev()
+        out = []
+        args = c5p1.build_parser().parse_args(["shell"])
+        rc = c5p1.cmd_shell(d, args, out.append, lines=script)
+        self.assertEqual(rc, 0, out)
+        held = [op for op, _ in self.fake.received if op == c5p1.OP_STATUS_REQ]
+        self.assertGreaterEqual(len(held), 3, "heard while nothing was typed")
+        self.assertFalse(d.keeping_alive)
+        self.assertEqual(self.fake.relay, 0)
 
     def test_shell_script_runs_in_one_session(self):
         script = io.StringIO(

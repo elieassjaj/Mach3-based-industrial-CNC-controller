@@ -1307,8 +1307,13 @@ host suite catches this in simulation; confirm it on the pin.
 `CNC_EN_ACTIVE_HIGH=0`), and that neither comes back after `clear-fault`.
 Before 2026-12-31 they did **not** drop here: a comm timeout leaves the engine
 `READY`, which the interlock permits. Flash a build that includes that fix.
+6. At rest (no move running), relay and spindle on: pull the cable, then
+   repeat by killing the host tool instead of pulling the cable. Both must
+   drop each time, with `COMM_TIMEOUT` latched. Use `c5p1.py shell` for the
+   steps that combine outputs with control or motion commands: a single
+   `outputs` run holds the link only until it is ended.
 
-*Pass.* Step 3's `PE2`→relay-open and `PE2`→spindle-low intervals are
+*Pass.* Step 6 drops both within about 200 ms. Step 3's `PE2`→relay-open and `PE2`→spindle-low intervals are
 bounded and comparable to HV-18's — they happen in the same interrupt.
 Step 4 shows no output returning without a fresh request. Step 5 is
 ADR-016 decision 2 made visible: drives held, work stopped.

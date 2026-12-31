@@ -2113,7 +2113,8 @@ field for flow control.
    wrong toolpath.
 7. **No NACK packet.** `STATUS` carries the rejection reason, so there is
    one reply type and one state machine per side instead of two.
-8. **Comm timeout 200 ms, supervised only while motion is active.** Ten
+8. **Comm timeout 200 ms, supervised while motion is active** (and, since
+   2026-12-31, while a relay or spindle request is on - ADR-016). Ten
    host cycles at 50 Hz, and deliberately shorter than the ~256 ms a full
    queue takes to drain, so a dead host is diagnosed as a timeout rather
    than surfacing later as starvation. A quiet host between programs is not
@@ -2320,6 +2321,10 @@ relay or a spinning tool. This ADR decides the five things that were open.
    at which the machine is live (§32).
    *This extends an ADR-010 clause the project owner confirmed for `EN`
    only, and is flagged for confirmation on that basis.*
+   **Owner decision, 2026-12-31:** a lost LAN link switches the spindle and
+   the relay off whether the axes are moving or at rest. So the session
+   supervises the host while any output is requested, and also acts on the
+   PHY reporting the link down (`PROTOCOL.md` §7.4).
 
 3. **Off is reached from the interrupt, not from the superloop.**
    `io_emergency_off()` is register-writes-only and is registered with the

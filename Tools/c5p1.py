@@ -37,6 +37,12 @@ Replies. Once the device knows a host it also sends STATUS every 20 ms on
 its own. A reply is therefore matched by its `seq` echo, never taken as
 "the next packet that arrives".
 
+Outputs need a living host. The device drops the relay and the spindle when
+it hears nothing for 200 ms (PROTOCOL.md §7.4). So `outputs` that switches
+something on stays running until Ctrl-C (or `--hold SECONDS`), then switches
+it off; `shell` keeps the link alive by itself for as long as it is open.
+To combine outputs with a move or a control command, use `shell`.
+
 Safety: `move` and `outputs` command real motion and real outputs. Run them
 with the drives disconnected until the machine is trusted. Ctrl-C during a
 move sends CONTROL:STOP before exiting.
@@ -48,6 +54,7 @@ import shlex
 import socket
 import struct
 import sys
+import threading
 import time
 
 # ----------------------------------------------------------------- wire ---
@@ -271,6 +278,7 @@ class Device:
     """
 
     HELLO_ATTEMPTS = 3
+    KEEPALIVE_S = 0.05          # well inside the device's 200 ms
 
     def __init__(self, addr=DEFAULT_ADDR, timeout=1.0, verbose=False,
                  sock=None, log=None):
@@ -282,20 +290,63 @@ class Device:
         self.info = None
         self.sock = sock if sock is not None else _udp_socket()
         self.log = log if log is not None else (lambda m: print(m, file=sys.stderr))
+        self._tx_lock = threading.Lock()    # seq and sendto stay in step
+        self._alive = None                  # (thread, stop event)
+        self.relay_on = False               # what this session asked for
+        self.spindle_on = False
 
     def close(self):
+        self.stop_keepalive()
         self.sock.close()
+
+    # ------------------------------------------------------ keepalive ---
+
+    @property
+    def keeping_alive(self):
+        return self._alive is not None
+
+    @property
+    def work_on(self):
+        return self.relay_on or self.spindle_on
+
+    def start_keepalive(self):
+        """Send STATUS_REQ in the background until stop_keepalive()."""
+        if self._alive is not None:
+            return
+        stop = threading.Event()
+
+        def run():
+            while not stop.wait(self.KEEPALIVE_S):
+                try:
+                    self.send(OP_STATUS_REQ)
+                except (OSError, ProtocolError):
+                    pass            # cable out: keep trying
+
+        thread = threading.Thread(target=run, daemon=True)
+        self._alive = (thread, stop)
+        thread.start()
+
+    def stop_keepalive(self):
+        if self._alive is None:
+            return
+        thread, stop = self._alive
+        stop.set()
+        thread.join(1)
+        self._alive = None
 
     # ------------------------------------------------------- transport ---
 
     def send(self, opcode, payload=b""):
-        if self.seq >= SEQ_MAX:
-            raise ProtocolError("message seq exhausted; power-cycle the device")
-        self.seq += 1
-        self.sock.sendto(frame(opcode, self.seq, payload), self.addr)
+        with self._tx_lock:
+            if self.seq >= SEQ_MAX:
+                raise ProtocolError(
+                    "message seq exhausted; power-cycle the device")
+            self.seq += 1
+            seq = self.seq
+            self.sock.sendto(frame(opcode, seq, payload), self.addr)
         if self.verbose:
-            self.log(f"-> op={opcode:#04x} seq={self.seq} len={len(payload)}")
-        return self.seq
+            self.log(f"-> op={opcode:#04x} seq={seq} len={len(payload)}")
+        return seq
 
     def _recv(self, deadline):
         """Next valid packet before `deadline`, or None. Never raises on
@@ -420,6 +471,11 @@ class Device:
         kind, st = self.request(OP_OUTPUTS, outputs_payload(relay, spindle))
         if kind != "status":
             raise ProtocolError("OUTPUTS did not return STATUS")
+        if st["reject"] == REJ_NONE:
+            if relay is not None:
+                self.relay_on = bool(relay)
+            if spindle is not None:
+                self.spindle_on = spindle > 0
         return st
 
     def sync_blocks(self, st):
@@ -632,10 +688,46 @@ def cmd_outputs(dev, args, out):
     if st["reject"] != REJ_NONE:
         out(f"refused: {REJECT.get(st['reject'], st['reject'])}")
         return 1
+    if (relay or (args.spindle or 0) > 0) and not dev.keeping_alive:
+        hold_outputs(dev, args.hold, out)
     return 0
 
 
-def cmd_raw(dev, args, out):
+def hold_outputs(dev, seconds, out):
+    """Keep the link alive so the outputs stay on, printing what changes;
+    then switch them off."""
+    out("holding the link: the relay and spindle stay on only while this "
+        "runs. " + ("Ctrl-C switches them off."
+                    if seconds is None else f"Off in {seconds} s."))
+    t_end = None if seconds is None else time.monotonic() + seconds
+    last = None
+    dev.start_keepalive()
+    try:
+        while t_end is None or time.monotonic() < t_end:
+            try:
+                kind, st = dev.recv_any(0.05)
+            except NoReply:
+                continue
+            if kind != "status":
+                continue
+            seen = (st["state"], st["outputs"], st["spindle"],
+                    st["faults"], st["proto_faults"])
+            if seen != last:
+                out(show_status(st))
+                last = seen
+    except KeyboardInterrupt:
+        out("")
+    finally:
+        dev.stop_keepalive()
+        try:
+            dev.connect()       # another run may have moved the seq on
+            out(show_status(dev.outputs(False, 0)))
+        except (NoReply, ProtocolError):
+            out("could not switch them off; the device drops them on its own "
+                "after 200 ms of silence")
+
+
+def _send_corrupt(dev, args, out):
     """Send a deliberately malformed packet - tests the device's validation
     from the outside. A correct device stays silent (PROTOCOL.md §7.5)."""
     dev.ensure_connected()
@@ -670,6 +762,18 @@ def cmd_raw(dev, args, out):
     return 0
 
 
+def cmd_raw(dev, args, out):
+    # A keepalive would use up the sequence number the corrupt packet
+    # borrows, and its reply would look like an answer to it.
+    alive = dev.keeping_alive
+    dev.stop_keepalive()
+    try:
+        return _send_corrupt(dev, args, out)
+    finally:
+        if alive:
+            dev.start_keepalive()
+
+
 def cmd_sleep(dev, args, out):
     time.sleep(args.seconds)
     return 0
@@ -701,6 +805,9 @@ def add_commands(sub, interactive=False):
     o.add_argument("--relay", choices=["on", "off", "keep"], default="keep")
     o.add_argument("--spindle", type=int, default=None,
                    help="duty in per-mille, 0..1000 (default: unchanged)")
+    o.add_argument("--hold", type=float, default=None, metavar="SECONDS",
+                   help="when switching something on: hold the link this long "
+                        "instead of until Ctrl-C (not used in the shell)")
 
     r = sub.add_parser("raw", help="send a malformed packet on purpose")
     r.add_argument("--corrupt", required=True,
@@ -764,6 +871,10 @@ def cmd_shell(dev, args, out, lines=None):
 
     worst = 0
     while True:
+        # Once connected, stay heard: the device drops the outputs of a host
+        # that goes quiet, and typing the next command takes longer than that.
+        if dev.info is not None:
+            dev.start_keepalive()
         if interactive:
             try:
                 line = input("c5p1> ")
@@ -798,6 +909,13 @@ def cmd_shell(dev, args, out, lines=None):
         if rc != 0 and not keep_going:
             out("stopping: a command failed (use --keep-going to continue)")
             break
+    dev.stop_keepalive()
+    if dev.work_on:
+        out("leaving the shell: switching the outputs off")
+        try:
+            out(show_status(dev.outputs(False, 0)))
+        except (NoReply, ProtocolError):
+            out("no reply; the device drops them after 200 ms of silence")
     return worst
 
 
