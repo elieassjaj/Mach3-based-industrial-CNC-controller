@@ -909,12 +909,16 @@ wrong CRC (50 Mbit/s by default: each is received, checksummed, counted in
 `rx_dropped` and dropped), and after every press waits for the release, clears
 the stop and starts again. `--no-load` gives the unloaded comparison.
 
-*Capture.* `D0` = `PE2`, `D1` = `PD15`, `D2`..`D6` = `PA8`..`PA12`,
-one capture per press, without a trigger (on the bench a trigger on `D1` fired
-at once): 8 MS/s, 32 M samples. Start the capture when the script says the axes are moving, press within 3 s,
-save, release. Then, over all the files:
+*Capture.* `D0` = `PE2`, `D1` = `PD15`, `D2`..`D6` = `PA8`..`PA12`, without
+a trigger (on the bench a trigger on `D1` fired at once). One long capture for
+all the presses: 8 MS/s, 1 G samples (125 s), saved as a PulseView session
+(`.sr`, not VCD). Start it when the script says the axes are moving, press
+about every 5 s, and stop after the last one. Then:
 
-    python Tools/analyze_estop.py estop03_*.vcd
+    python Tools/analyze_estop.py capture.sr
+
+Single short captures (`.sr` or `.vcd`) can be given together with it, and all
+count towards one verdict.
 
 *Pass.* At least 20 presses in motion with the load on: the limits the script
 checks (as ESTOP-02), the load received by the device (the script's last

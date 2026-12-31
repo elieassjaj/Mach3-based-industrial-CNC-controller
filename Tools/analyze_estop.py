@@ -4,9 +4,11 @@
 Input: a sigrok/PulseView VCD holding PE2 (the E-STOP input), PD15 (EN) and
 the STEP lines, with any number of presses in it - or several such files, for
 example one triggered capture per press (ESTOP-03); the verdict at the end
-covers them all. Only the standard library is used.
+covers them all. A .sr session file (PulseView's own "Save") is read piece by
+piece and can be long - use it for many presses in one capture; VCD is loaded
+whole. Only the standard library is used.
 
-    python Tools/analyze_estop.py capture.vcd [more.vcd ...]
+    python Tools/analyze_estop.py capture.sr [more.vcd ...]
         [--pe2 D0] [--en D1] [--step D2,D3,D4,D5,D6] [--en-active-high]
 
 A press is one EN-disable edge. Presses more than --gap-ms apart are reported
@@ -29,12 +31,14 @@ import glob
 import sys
 
 from analyze_la_edges import load_vcd
+from sr_capture import load_sr
 
 LIMIT_A = 2e-6          # proposed pass limits, Docs/HARDWARE-VALIDATION.md
 LIMIT_SPREAD = 0.5e-6
 MOVING_WINDOW = 20e-6   # a STEP rise this close before PE2 means "moving"
 FILTER = 200e-9         # PE2 / PD15 excursions shorter than this are noise
 STUCK_AFTER = 2e-6      # STEP still high this long after EN is cut
+PAIR_WINDOW = 1e-3      # the press is the first PE2 fall this close before EN
 
 
 def clean(rise, fall):
@@ -56,7 +60,9 @@ def measure(pe2_fall, disable, enable, steps):
     for off in disable:
         i = bisect.bisect_right(enable, off)
         again = enable[i] if i < len(enable) else float("inf")
-        j = bisect.bisect_right(pe2_fall, prev)
+        # Not simply the first fall since the last cut: a real button bounces,
+        # and a bounce of the previous press would be taken for this one.
+        j = bisect.bisect_right(pe2_fall, max(prev, off - PAIR_WINDOW))
         prev = off
         if j >= len(pe2_fall) or pe2_fall[j] > off:
             presses.append({"t": off, "paired": False})
@@ -110,7 +116,11 @@ def us(x):
 
 def presses_in(path, args):
     """Every press in one capture, and the STEP channel names."""
-    names, rise, fall, _, _ = load_vcd(path)
+    if path.lower().endswith(".sr"):
+        names, rise, fall = load_sr(path, args.en, args.step.split(","),
+                                    not args.en_active_high)
+    else:
+        names, rise, fall, _, _ = load_vcd(path)
 
     def channel(name):
         if name not in names:
