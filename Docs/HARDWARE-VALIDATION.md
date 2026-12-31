@@ -1373,7 +1373,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-31 Corrupt packets draw no reply | **PASS** (as reported) | crc, magic, version, length, opcode: no reply; `rx_dropped` +1 each (1 to 5), `rx_rejected` 0, `SAFE_IDLE`, no fault | 2026-12-31 (as reported) | `rx_accepted` rises by 2 per run: the tool's own HELLO and status request |
 | HV-32 Status cadence / comm timeout | **PASS** (as reported) | 151 status lines in 3 s. Cable pulled during a 1,000 steps/s move: `READY`, `COMM_TIMEOUT` latched, engine faults 0, X = 5,829 of 20,000, `PD15` 0 V (EN kept) | 2026-12-31 (as reported) | The 200 ms stop time was not measured on the pins |
 | HV-33 A real move, end to end | **PASS** (as reported) | `move` 2,000 steps over 2 s: 1,999 pulses on `PA8` (limit 2,000 ±1), 1,000.0 Hz, no missing pulse, high 437.5 to 562.5 ns. Debugger: X `pos_output` = `pos_planned` = 1,999, other axes 0, faults 0, underruns 0, `RUNNING` | 2026-12-31 (as reported) | `queue_free` dip and recovery not watched (HV-34 exercises the queue) |
-| HV-34 Backpressure under a burst | NOT RUN | — | — | |
+| HV-34 Backpressure under a burst | **PASS** (as reported) | `move` 20,000 steps over 2 s: queue down to 3 of 64 free, back to 64; 162 blocks refused and re-sent; X `pos_output` 21,999 = 1,999 + 20,000, `last_block_seq` 34, faults 0, `QUEUE_FULL` flag only | 2026-12-31 (as reported) | Position from the device; pulses not counted on the pin in this run |
 | HV-35 A lost block stops the machine | NOT RUN | — | — | |
 | HV-36 Timing unaffected by protocol traffic | NOT RUN | — | — | Protocol-layer counterpart to HV-15 |
 | HV-40 E-STOP interlock registered | **PASS** (self-test) | Gate registered | 2026-12-30 (as reported) | |
