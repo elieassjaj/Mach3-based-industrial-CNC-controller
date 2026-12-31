@@ -1367,9 +1367,9 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-21 Buffers in SRAM1 | **PASS** (self-test) | No buffer outside SRAM1 (`measured` 0) | 2026-12-30 (as reported) | On target; earlier static check 2026-09-17 |
 | HV-22 ETH IRQ priority | **PASS** (self-test) | `0x050502`: ETH 5, ETH_WKUP 5, STEP DMA 2 | 2026-12-30 (as reported) | |
 | HV-23 MAC address | **PASS** (self-test) | `measured` `0x020005` (first three octets) | 2026-12-30 (as reported) | |
-| HV-24 Static IP / no DHCP | **PASS** (self-test) | Netif 192.168.5.10, no DHCP | 2026-12-30 (as reported) | `ping` from the PC not done yet |
-| HV-25 Link 100M full duplex | NOT RUN | — | — | Needs a cable; not part of the verdict |
-| HV-30 Device answers on the wire | NOT RUN | — | — | First real C5P1 round trip |
+| HV-24 Static IP / no DHCP | **PASS** (self-test) | Netif 192.168.5.10, no DHCP | 2026-12-30 (as reported) | `ping` 4/4 from 192.168.5.100 (2026-12-31) |
+| HV-25 Link 100M full duplex | **PARTIAL** (as reported) | Link up, 100M full duplex, `up_count` 1, `phy_addr` 1 | 2026-12-31 (as reported) | Cable pull / re-insert not done yet |
+| HV-30 Device answers on the wire | **PASS** (as reported) | `c5p1.py info`: protocol 1, 5 axes, tick 2,000,000 Hz, MAC `02:00:05:10:00:01`, 192.168.5.10:55010 | 2026-12-31 (as reported) | Silence before the first packet not checked |
 | HV-31 Corrupt packets draw no reply | NOT RUN | — | — | |
 | HV-32 Status cadence / comm timeout | NOT RUN | — | — | **Proves the network cannot E-stop** |
 | HV-33 A real move, end to end | NOT RUN | — | — | |
