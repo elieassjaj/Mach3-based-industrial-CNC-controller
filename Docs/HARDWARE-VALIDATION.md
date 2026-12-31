@@ -1370,7 +1370,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-24 Static IP / no DHCP | **PASS** (self-test) | Netif 192.168.5.10, no DHCP | 2026-12-30 (as reported) | `ping` 4/4 from 192.168.5.100 (2026-12-31) |
 | HV-25 Link 100M full duplex | **PASS** (as reported) | Link up, 100M full duplex; cable pulled and re-inserted: `up_count` 2, `down_count` 1, `phy_addr` 1 | 2026-12-31 (as reported) | Speed while unplugged not read |
 | HV-30 Device answers on the wire | **PASS** (as reported) | `c5p1.py info`: protocol 1, 5 axes, tick 2,000,000 Hz, MAC `02:00:05:10:00:01`, 192.168.5.10:55010 | 2026-12-31 (as reported) | Silence before the first packet not checked |
-| HV-31 Corrupt packets draw no reply | NOT RUN | — | — | |
+| HV-31 Corrupt packets draw no reply | **PASS** (as reported) | crc, magic, version, length, opcode: no reply; `rx_dropped` +1 each (1 to 5), `rx_rejected` 0, `SAFE_IDLE`, no fault | 2026-12-31 (as reported) | `rx_accepted` rises by 2 per run: the tool's own HELLO and status request |
 | HV-32 Status cadence / comm timeout | NOT RUN | — | — | **Proves the network cannot E-stop** |
 | HV-33 A real move, end to end | NOT RUN | — | — | |
 | HV-34 Backpressure under a burst | NOT RUN | — | — | |
