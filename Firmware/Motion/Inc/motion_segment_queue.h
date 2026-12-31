@@ -23,6 +23,8 @@ typedef struct {
 void     msq_init(motion_segment_queue_t *q);
 bool     msq_push(motion_segment_queue_t *q, const motion_segment_t *seg);
 bool     msq_pop (motion_segment_queue_t *q, motion_segment_t *out);
+/** Copy the oldest segment without removing it. Consumer side only. */
+bool     msq_peek(const motion_segment_queue_t *q, motion_segment_t *out);
 uint32_t msq_count(const motion_segment_queue_t *q);
 uint32_t msq_free (const motion_segment_queue_t *q);
 void     msq_flush(motion_segment_queue_t *q);   /**< consumer side only */

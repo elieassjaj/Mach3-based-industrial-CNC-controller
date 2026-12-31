@@ -82,10 +82,13 @@ int main(void)
     printf("  NOT an STM32F407 CPU-load claim - see HV-04.\n\n");
 
     run("idle (0 axes)",             0, 0.0,       0);
-    run("1 axis  @ 2 MHz",           1, 2000000.0, 0);
-    run("3 axes  @ 2 MHz",           3, 2000000.0, 0);
-    run("5 axes  @ 2 MHz",           5, 2000000.0, 0);
-    run("5 axes  @ 1 kHz",           5, 1000.0,    0);
-    run("5 axes  @ 2 MHz, reversing", 5, 2000000.0, 1);
+    /* "ceiling" is MOTION_STEP_RATE_MAX_HZ, whatever the build configures. */
+    const double ceil_hz = (double)MOTION_STEP_RATE_MAX_HZ;
+    printf("  ceiling = %.0f Hz per axis\n\n", ceil_hz);
+    run("1 axis  @ ceiling",           1, ceil_hz, 0);
+    run("3 axes  @ ceiling",           3, ceil_hz, 0);
+    run("5 axes  @ ceiling",           5, ceil_hz, 0);
+    run("5 axes  @ 1 kHz",             5, 1000.0,  0);
+    run("5 axes  @ ceiling, reversing", 5, ceil_hz, 1);
     return 0;
 }

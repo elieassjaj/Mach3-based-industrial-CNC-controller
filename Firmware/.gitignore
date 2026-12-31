@@ -1,2 +1,3 @@
 build/
 .cmsis/
+build_2mhz/
