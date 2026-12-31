@@ -1386,7 +1386,7 @@ tick (EN-cut timing, `PD15` level at reset) are kept and say so.
 | HV-51 Spindle PWM configuration | **PASS** (self-test) | 10,000 Hz | 2026-12-30 (as reported) | Register readback; waveform is HV-54 |
 | HV-52 E-STOP output kill registered | **PASS** (self-test) | Kill registered | 2026-12-30 (as reported) | |
 | HV-53 Interlock holds at boot | **PASS** (self-test) | Requests accepted, neither applied | 2026-12-30 (as reported) | |
-| HV-54 Spindle waveform | **PARTIAL** (as reported) | `PB4`, 24 MS/s: 9,999.6 Hz; high time 0.96 to 1.04 µs at 10‰, 24.96 to 25.04 µs at 250‰, 75.00 to 75.04 µs at 750‰, 99.88 to 99.92 µs (low 83 to 125 ns) at 999‰; no edges at 1000‰ | 2026-12-31 (as reported) | Open: level at 1000‰ and 0‰; 1‰ had a pulse up to 208 ns (nominal 100); 500‰ capture stopped at 7.8 ms with a last pulse of 3.46 µs. Resolution 41.7 ns, not one timer count |
+| HV-54 Spindle waveform | **PARTIAL** (as reported) | `PB4`, 24 MS/s: 9,999.6 Hz; high time 0.96 to 1.04 µs at 10‰, 24.96 to 25.04 µs at 250‰, 75.00 to 75.04 µs at 750‰, 99.88 to 99.92 µs (low 83 to 125 ns) at 999‰; no edges at 1000‰ | 2026-12-31 (as reported) | Open: level at 1000‰ and 0‰; 1‰: 20,624 of 20,625 pulses 83 to 125 ns, only the first one in the record 208 ns (at exactly sample 500,000, cause not established); 500‰ capture stopped at 7.8 ms with a last pulse of 3.46 µs. Resolution 41.7 ns, not one timer count |
 | HV-55 Outputs come on and drop | NOT RUN | — | — | Also confirms LED polarity |
 
 ---
