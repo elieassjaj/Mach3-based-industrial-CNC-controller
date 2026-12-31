@@ -292,6 +292,7 @@ class Device:
         self.log = log if log is not None else (lambda m: print(m, file=sys.stderr))
         self._tx_lock = threading.Lock()    # seq and sendto stay in step
         self._alive = None                  # (thread, stop event)
+        self.in_shell = False               # the shell keeps the link itself
         self.relay_on = False               # what this session asked for
         self.spindle_on = False
 
@@ -688,8 +689,13 @@ def cmd_outputs(dev, args, out):
     if st["reject"] != REJ_NONE:
         out(f"refused: {REJECT.get(st['reject'], st['reject'])}")
         return 1
-    if (relay or (args.spindle or 0) > 0) and not dev.keeping_alive:
-        hold_outputs(dev, args.hold, out)
+    if relay or (args.spindle or 0) > 0:
+        if dev.in_shell:
+            # Also when this is the shell's first command and the keepalive
+            # has not been started yet: holding here would block the prompt.
+            dev.start_keepalive()
+        else:
+            hold_outputs(dev, args.hold, out)
     return 0
 
 
@@ -870,6 +876,7 @@ def cmd_shell(dev, args, out, lines=None):
             "'help' and 'quit'")
 
     worst = 0
+    dev.in_shell = True
     while True:
         # Once connected, stay heard: the device drops the outputs of a host
         # that goes quiet, and typing the next command takes longer than that.

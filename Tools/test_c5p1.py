@@ -566,6 +566,17 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertFalse(any("holding" in line for line in out))
 
+    def test_outputs_as_the_first_shell_command_does_not_hold(self):
+        script = io.StringIO("outputs --relay on --hold 0.1\nenable\n")
+        d = self.new_dev()
+        out = []
+        args = c5p1.build_parser().parse_args(["shell"])
+        rc = c5p1.cmd_shell(d, args, out.append, lines=script)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(any("holding" in line for line in out), out)
+        sent = [op for op, _ in self.fake.received if op == c5p1.OP_OUTPUTS]
+        self.assertEqual(len(sent), 2, "the request, then off on leaving")
+
     def test_shell_keeps_the_link_alive_and_switches_off_on_exit(self):
         script = io.StringIO("enable\noutputs --relay on\nsleep 0.3\n")
         d = self.new_dev()
