@@ -2,9 +2,11 @@
 """ESTOP-02: measure every E-STOP press in one logic-analyser capture.
 
 Input: a sigrok/PulseView VCD holding PE2 (the E-STOP input), PD15 (EN) and
-the STEP lines, with any number of presses in it. Only the standard library is used.
+the STEP lines, with any number of presses in it - or several such files, for
+example one triggered capture per press (ESTOP-03); the verdict at the end
+covers them all. Only the standard library is used.
 
-    python Tools/analyze_estop.py capture.vcd
+    python Tools/analyze_estop.py capture.vcd [more.vcd ...]
         [--pe2 D0] [--en D1] [--step D2,D3,D4,D5,D6] [--en-active-high]
 
 A press is one EN-disable edge. Presses more than --gap-ms apart are reported
@@ -23,6 +25,7 @@ Negative (b) or (c) means the last edge came before the press.
 """
 import argparse
 import bisect
+import glob
 import sys
 
 from analyze_la_edges import load_vcd
@@ -105,23 +108,14 @@ def us(x):
     return "   -   " if x is None else "%.3f us" % (x * 1e6)
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("vcd")
-    ap.add_argument("--pe2", default="D0")
-    ap.add_argument("--en", default="D1")
-    ap.add_argument("--step", default="D2,D3,D4,D5,D6")
-    ap.add_argument("--en-active-high", action="store_true",
-                    help="CNC_EN_ACTIVE_HIGH=1 build: disabled is LOW")
-    ap.add_argument("--gap-ms", type=float, default=200.0)
-    args = ap.parse_args(argv)
-
-    names, rise, fall, _, _ = load_vcd(args.vcd)
+def presses_in(path, args):
+    """Every press in one capture, and the STEP channel names."""
+    names, rise, fall, _, _ = load_vcd(path)
 
     def channel(name):
         if name not in names:
             sys.exit("no channel %s in %s (has: %s)"
-                     % (name, args.vcd, ", ".join(names)))
+                     % (name, path, ", ".join(names)))
         i = names.index(name)
         return rise[i], fall[i]
 
@@ -132,14 +126,39 @@ def main(argv=None):
     step_names = args.step.split(",")
     steps = [channel(n) for n in step_names]
 
-    presses = measure(pe2_fall, disable, enable, steps)
-    if not presses:
-        sys.exit("no EN-disable edge in the capture")
+    return measure(pe2_fall, disable, enable, steps), step_names
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("vcd", nargs="+")
+    ap.add_argument("--pe2", default="D0")
+    ap.add_argument("--en", default="D1")
+    ap.add_argument("--step", default="D2,D3,D4,D5,D6")
+    ap.add_argument("--en-active-high", action="store_true",
+                    help="CNC_EN_ACTIVE_HIGH=1 build: disabled is LOW")
+    ap.add_argument("--gap-ms", type=float, default=200.0)
+    args = ap.parse_args(argv)
+
+    # PowerShell and cmd pass hv*.vcd through unexpanded.
+    paths = [p for name in args.vcd for p in (sorted(glob.glob(name)) or [name])]
 
     ok = True
     worst = []
     total = 0
-    for n, g in enumerate(groups(presses, args.gap_ms * 1e-3), 1):
+    step_names = args.step.split(",")
+    grouped = []
+    for path in paths:
+        presses, _ = presses_in(path, args)
+        if not presses:
+            print("== %s: no EN-disable edge in the capture" % path)
+            ok = False
+        for g in groups(presses, args.gap_ms * 1e-3):
+            grouped.append((path, g))
+
+    for n, (path, g) in enumerate(grouped, 1):
+        if len(paths) > 1:
+            print("-- %s" % path)
         moving = [p for p in g if p["paired"] and p["axes"]]
         lone = sum(1 for p in g if not p["paired"])
         idle = sum(1 for p in g if p["paired"] and not p["axes"])

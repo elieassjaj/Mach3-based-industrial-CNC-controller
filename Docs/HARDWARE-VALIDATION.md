@@ -898,14 +898,27 @@ first fix, 240 without a line left high since the second. Judged against the
 proposed limits above, at 16 MS/s (62.5 ns). Not covered: the real button and
 its wiring, Ethernet load (ESTOP-03).
 
-### ESTOP-03 — STEP cut under Ethernet load (outline)
+### ESTOP-03 — STEP cut under Ethernet load
 
-Needs HV-25, HV-30 and HV-33 passed first. Start 5-axis motion from the
-host with `Tools/c5p1.py` (`enable`, `start`, `move`), flood the link at
-the same time (`ping -f` or a C5P1 `watch` plus line-rate traffic), and
-repeat ESTOP-02's measurements. The pass criterion is the same worst-case
-bounds, with the loaded and unloaded worst cases within 0.5 µs of each
-other. The procedure is written after ESTOP-02 results exist.
+Needs HV-25, HV-30 and HV-33 passed first. **Drivers and motors
+disconnected.**
+
+*Conditions.* `python Tools/estop03.py` streams motion on all five axes at the
+device's maximum step rate, floods the link with full-size packets that have a
+wrong CRC (50 Mbit/s by default: each is received, checksummed, counted in
+`rx_dropped` and dropped), and after every press waits for the release, clears
+the stop and starts again. `--no-load` gives the unloaded comparison.
+
+*Capture.* `D0` = `PE2`, `D1` = `PD15`, `D2`..`D6` = `PA8`..`PA12`, 16 MS/s,
+one capture per press: trigger on the **rising** edge of `D1`, pre-trigger 50 %,
+1 M samples. Start the capture when the script says the axes are moving, press,
+save, release. Then, over all the files:
+
+    python Tools/analyze_estop.py estop03_*.vcd
+
+*Pass.* At least 20 presses in motion with the load on: the limits the script
+checks (as ESTOP-02), the load received by the device (the script's last
+line), and the worst `PE2`-to-`EN` time within 0.5 µs of ESTOP-02's 0.813 µs.
 
 ---
 

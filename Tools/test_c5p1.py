@@ -27,7 +27,8 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import c5p1  # noqa: E402
+import c5p1
+import estop03  # noqa: E402
 
 # ---------------------------------------------------------------- golden --
 # Printed by a host build of Firmware/Net/Src/cnc_protocol.c.
@@ -201,6 +202,7 @@ class FakeDevice:
         self.relay = 0
         self.spindle = 0
         self.pos = 0
+        self.inputs = 0
 
     def close(self):
         self._stop = True
@@ -216,7 +218,7 @@ class FakeDevice:
                            self.DEPTH, self.pfaults, self.last_seq_seen,
                            self.last_seq_accepted,
                            self.last_block if self.synced else 0,
-                           self.reject, 0, self.relay, self.spindle,
+                           self.reject, self.inputs, self.relay, self.spindle,
                            0, 0, 0, self.rx[0], self.rx[1], self.rx[2], 0)
         payload = head + struct.pack("<5q", self.pos, 0, 0, 0, 0)
         return c5p1.frame(c5p1.OP_STATUS, seq, payload)
@@ -291,6 +293,8 @@ class FakeDevice:
             self.queue = 0
             self.synced = False
             ok = True
+        elif cmd == 7 and self.state == 5 and not self.inputs & 4:
+            self.state, self.drives, ok = 1, False, True
         elif cmd == 6:
             self.pfaults = 0
             self.synced = False
@@ -626,6 +630,62 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertTrue(any(line.startswith("error:") for line in out))
         self.assertTrue(any("SAFE_IDLE" in line for line in out))
+
+
+class Estop03Tests(unittest.TestCase):
+    """The ESTOP-03 bench script, with a thread for the finger."""
+
+    def setUp(self):
+        self.fake = FakeDevice()
+
+    def tearDown(self):
+        self.fake.close()
+
+    def test_presses_are_counted_and_cleared(self):
+        done = threading.Event()
+
+        def finger():
+            while not done.wait(0.02):
+                with self.fake.lock:
+                    moving = self.fake.state == 3 and self.fake.synced
+                if not moving:
+                    continue
+                time.sleep(0.1)
+                with self.fake.lock:
+                    self.fake.state, self.fake.inputs = 5, 4
+                    self.fake.drives = self.fake.synced = False
+                    self.fake.queue = 0
+                time.sleep(0.1)
+                with self.fake.lock:
+                    self.fake.inputs = 0
+
+        thread = threading.Thread(target=finger, daemon=True)
+        thread.start()
+        out = []
+        try:
+            rc = estop03.main(["--host", self.fake.addr[0],
+                               "--port", str(self.fake.addr[1]),
+                               "--presses", "3", "--pause", "0.05",
+                               "--load-mbit", "2",
+                               "--reply-timeout", "0.5"], out=out.append)
+        finally:
+            done.set()
+            thread.join(1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("presses counted: 3, runs disturbed: 0", out)
+        self.assertEqual(self.fake.state, 1 if not self.fake.drives else 2)
+        self.assertGreater(self.fake.rx[2], 0, "the load reached the device")
+
+    def test_every_axis_at_the_ceiling(self):
+        info = {"max_step_rate_hz": 1_000_000, "max_records": 32}
+        records = estop03.max_rate_records(info, 5)
+        self.assertEqual(len(records), 32)
+        self.assertEqual(records[0], [4000 * c5p1.STEPS_Q16] * 5)
+        self.assertEqual(estop03.max_rate_records(info, 1)[0][1:], [0] * 4)
+
+    def test_load_frame_is_dropped_by_the_codec(self):
+        with self.assertRaises(c5p1.ProtocolError):
+            c5p1.unframe(estop03.corrupt_frame())
 
 
 class TransportTests(unittest.TestCase):
